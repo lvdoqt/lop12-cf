@@ -167,7 +167,14 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   const isAdminRoute = path.startsWith('/admin');
   const isPublicPadletBoard = /^\/giao-vien\/padlet\/[A-Za-z0-9_-]+$/.test(path);
-  const isTeacherRoute = path.startsWith('/giao-vien') && !isPublicPadletBoard;
+  const isPublicTeacherTool =
+    path === '/giao-vien' ||
+    path === '/giao-vien/' ||
+    path.startsWith('/giao-vien/dong-ho') ||
+    path.startsWith('/giao-vien/boc-tham') ||
+    path.startsWith('/giao-vien/trinh-chieu') ||
+    isPublicPadletBoard;
+  const isTeacherRoute = path.startsWith('/giao-vien') && !isPublicTeacherTool;
   const isApiRoute = path.startsWith('/api');
 
   // ============================================================

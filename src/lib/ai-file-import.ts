@@ -1,4 +1,4 @@
-import { parseAiExamJson } from './ai-exam-prompts';
+import { parseAiExamJson, DEFAULT_GEMINI_MODEL } from './ai-exam-prompts';
 import { parseDocxExamFile, type DocxExtractedImage } from './docx-exam-parser';
 import { loadPdfDocumentController, arrayBufferToBase64, type PdfDocumentController } from './pdf-exam-parser';
 
@@ -235,21 +235,24 @@ export async function extractExamFromFilesWithGemini(params: {
     message: 'Gemini AI đang đọc tài liệu, nhận diện công thức LaTeX, đáp án & tọa độ hình vẽ (2/3)...',
   });
 
-  const model = params.model || 'gemini-2.5-flash';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  const doRequest = async (modelName: string) => {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: params.signal,
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.15,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+  };
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal: params.signal,
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature: 0.15,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+  let activeModel = params.model || DEFAULT_GEMINI_MODEL;
+  let res = await doRequest(activeModel);
 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
@@ -257,7 +260,31 @@ export async function extractExamFromFilesWithGemini(params: {
       const errJson = await res.json();
       detail = errJson?.error?.message || detail;
     } catch { /* ignore */ }
-    throw new Error(`Lỗi gọi Gemini API khi đọc file: ${detail}`);
+
+    if (res.status === 404 || /no longer available|not found/i.test(detail)) {
+      const match = detail.match(/use\s+models\/(gemini-[a-z0-9.-]+)/i);
+      const fallbackModel = (match && match[1]) || (activeModel !== DEFAULT_GEMINI_MODEL ? DEFAULT_GEMINI_MODEL : null);
+      if (fallbackModel && fallbackModel !== activeModel) {
+        activeModel = fallbackModel;
+        params.onProgress?.({
+          step: 2,
+          message: `Tự động chuyển sang mô hình ${activeModel} mới nhất của Google...`,
+        });
+        res = await doRequest(activeModel);
+        if (!res.ok) {
+          try {
+            const retryErr = await res.json();
+            detail = retryErr?.error?.message || `HTTP ${res.status}`;
+          } catch {
+            detail = `HTTP ${res.status}`;
+          }
+        }
+      }
+    }
+
+    if (!res.ok) {
+      throw new Error(`Lỗi gọi Gemini API khi đọc file (${activeModel}): ${detail}`);
+    }
   }
 
   const data = await res.json();
@@ -335,35 +362,110 @@ export async function extractExamFromFilesWithGemini(params: {
   };
 }
 
+export interface CloudinaryClientConfig {
+  cloudName?: string;
+  uploadPreset?: string;
+}
+
+async function uploadSingleBlob(
+  blob: Blob,
+  baseUrl: string,
+  cloudinary?: CloudinaryClientConfig
+): Promise<{ url: string; provider: string } | null> {
+  const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
+  const fileObj = new File([blob], `exam-fig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${ext}`, {
+    type: blob.type || 'image/png',
+  });
+
+  // Fast path: direct browser upload to Cloudinary when unsigned preset is provided
+  if (cloudinary?.cloudName?.trim() && cloudinary?.uploadPreset?.trim()) {
+    try {
+      const cFd = new FormData();
+      cFd.append('file', fileObj);
+      cFd.append('upload_preset', cloudinary.uploadPreset.trim());
+      cFd.append('folder', 'lop12-exams');
+      const cRes = await fetch(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudinary.cloudName.trim())}/image/upload`,
+        { method: 'POST', body: cFd }
+      );
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        if (cData?.secure_url) {
+          return { url: String(cData.secure_url), provider: 'cloudinary' };
+        }
+      }
+    } catch (err) {
+      console.warn('[uploadSingleBlob] Direct Cloudinary failed, falling back to server endpoint:', err);
+    }
+  }
+
+  // Server endpoint (uses server CLOUDINARY_* env or falls back to Supabase Storage)
+  const fd = new FormData();
+  fd.append('file', fileObj);
+  if (cloudinary?.cloudName?.trim()) fd.append('cloudinary_cloud_name', cloudinary.cloudName.trim());
+  if (cloudinary?.uploadPreset?.trim()) fd.append('cloudinary_upload_preset', cloudinary.uploadPreset.trim());
+
+  const uploadUrl = `${baseUrl || ''}/api/admin/exams/upload-image`;
+  const res = await fetch(uploadUrl, { method: 'POST', body: fd });
+  if (res.ok) {
+    const data = await res.json();
+    if (data?.url) {
+      return { url: String(data.url), provider: String(data.provider || 'server') };
+    }
+  }
+  return null;
+}
+
 /**
- * Uploads any pending figure Blobs in `questions` to `/api/admin/exams/upload-image`
+ * Uploads any pending figure Blobs (and inline DOCX image tokens) to Cloudinary (or Supabase fallback)
  * and serializes clean JSON ready for form submission.
  */
 export async function uploadPendingImagesAndSerialize(
   questions: ImportedExamQuestion[],
   baseUrl: string,
-  title?: string
+  title?: string,
+  cloudinary?: CloudinaryClientConfig
 ): Promise<string> {
   const cleanQuestions = [];
+  const uploadedByToken = new Map<string, string>();
 
   for (const q of questions) {
     const copy: Record<string, any> = { ...q };
     const blob = copy._pendingBlob as Blob | undefined;
+    const inlineImages = Array.isArray(copy._inlineImages) ? copy._inlineImages : [];
     delete copy._pendingBlob;
     delete copy._previewUrl;
+    delete copy._inlineImages;
     delete copy.image_region;
 
+    // 1. Upload primary figure blob -> image_url
     if (blob && !copy.image_url) {
-      const fd = new FormData();
-      const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
-      fd.append('file', new File([blob], `exam-fig-${Date.now()}.${ext}`, { type: blob.type || 'image/png' }));
+      const up = await uploadSingleBlob(blob, baseUrl, cloudinary);
+      if (up?.url) {
+        copy.image_url = up.url;
+      }
+    }
 
-      const uploadUrl = `${baseUrl || ''}/api/admin/exams/upload-image`;
-      const res = await fetch(uploadUrl, { method: 'POST', body: fd });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.url) {
-          copy.image_url = data.url;
+    // 2. Upload any additional inline DOCX images inside question/options/explanation
+    for (const imgObj of inlineImages) {
+      if (!imgObj?.token || !imgObj?.blob) continue;
+      const fieldsToCheck = ['question', 'content', 'option_a', 'option_b', 'option_c', 'option_d', 'explanation'];
+      const usedInline = fieldsToCheck.some(f => typeof copy[f] === 'string' && copy[f].includes(imgObj.token));
+      if (!usedInline) continue;
+
+      let url = uploadedByToken.get(imgObj.token);
+      if (!url) {
+        const up = await uploadSingleBlob(imgObj.blob, baseUrl, cloudinary);
+        if (up?.url) {
+          url = up.url;
+          uploadedByToken.set(imgObj.token, url);
+        }
+      }
+      if (url) {
+        for (const f of fieldsToCheck) {
+          if (typeof copy[f] === 'string' && copy[f].includes(imgObj.token)) {
+            copy[f] = copy[f].replaceAll(imgObj.token, `\n![Hình minh họa](${url})\n`).trim();
+          }
         }
       }
     }

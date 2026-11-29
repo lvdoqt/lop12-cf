@@ -6,9 +6,7 @@ import { db } from '../../../services/db';
 export const prerender = false;
 
 const user = Astro.locals.user;
-if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-  return Astro.redirect('/dashboard');
-}
+const isTeacherOrAdmin = Boolean(user && (user.role === 'teacher' || user.role === 'admin'));
 
 const { id } = Astro.params;
 if (!id) {
@@ -16,7 +14,7 @@ if (!id) {
 }
 
 const exam = await db.getExamById(id);
-if (!exam) {
+if (!exam || (exam.password && !isTeacherOrAdmin)) {
   return Astro.redirect('/giao-vien/trinh-chieu');
 }
 

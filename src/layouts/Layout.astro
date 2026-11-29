@@ -40,7 +40,8 @@ const {
 } = Astro.props;
 
 const user = Astro.locals.user;
-const activeSidebar = showSidebar && user !== null;
+const isForumRoute = /(^|\/)forum(\/|$)/.test(Astro.url.pathname);
+const activeSidebar = showSidebar && !isForumRoute && user !== null;
 
 // Canonical URL — dùng URL hiện tại nếu không được override
 const siteUrl = 'https://lop12.com';

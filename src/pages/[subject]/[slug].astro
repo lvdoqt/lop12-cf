@@ -175,7 +175,7 @@ const quizData = quizQuestions.map(q => ({
       <!-- Breadcrumb -->
     <div>
       {subject && (
-        <a href={"/ly-thuyet/" + subject.slug} class="inline-flex items-center text-xs font-bold text-gray-400 hover:text-gray-600 dark:hover:text-slate-350 transition-colors uppercase tracking-wider mb-2">
+        <a href={"/ly-thuyet/" + subject.slug} class="inline-flex items-center text-xs font-bold text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200 transition-colors uppercase tracking-wider mb-2">
           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
           </svg>
@@ -190,7 +190,7 @@ const quizData = quizQuestions.map(q => ({
 
     <!-- Video lecture embed -->
     {embedUrl && (
-      <div class="aspect-video w-full rounded-2xl overflow-hidden border border-gray-250 dark:border-slate-800/80 shadow-md bg-black">
+      <div class="aspect-video w-full rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-800 shadow-md bg-black">
         <iframe
           class="w-full h-full"
           src={embedUrl}
@@ -203,27 +203,27 @@ const quizData = quizQuestions.map(q => ({
     )}
 
     <!-- Lesson Content -->
-    <div class="bg-white dark:bg-slate-900 border border-gray-250 dark:border-slate-800/80 rounded-2xl p-6 md:p-8 shadow-sm">
-      <div class="prose dark:prose-invert max-w-none text-base select-text">
+    <div class="bg-white dark:bg-[#1E243B] border border-gray-200 dark:border-slate-700/70 rounded-2xl p-6 md:p-8 shadow-sm">
+      <div class="lesson-prose prose dark:prose-invert max-w-none text-base select-text dark:text-slate-200">
         {lessonData.content?.theory?.sections?.map((section: any) => (
           <div class="mb-8">
-            <h2 class="text-xl font-bold text-blue-600 dark:text-blue-400 mb-4">{section.heading}</h2>
+            <h2 class="text-xl font-bold text-blue-600 dark:text-blue-300 mb-4">{section.heading}</h2>
             <div set:html={section.content} class="prose-content" />
           </div>
         ))}
 
         {lessonData.content?.problemTypes?.map((pt: any) => (
-          <div class="mt-12 border-t border-gray-200 dark:border-slate-800 pt-8">
-            <h2 class="text-xl font-bold text-blue-600 dark:text-blue-400 mb-6">{pt.name}</h2>
-            <div class="bg-blue-50 dark:bg-blue-900/20 rounded-xl p-6 mb-8 border border-blue-100 dark:border-blue-800/50">
+          <div class="mt-12 border-t border-gray-200 dark:border-slate-700/70 pt-8">
+            <h2 class="text-xl font-bold text-blue-600 dark:text-blue-300 mb-6">{pt.name}</h2>
+            <div class="bg-blue-50 dark:bg-blue-950/45 rounded-xl p-6 mb-8 border border-blue-100 dark:border-blue-800/60">
               <div set:html={pt.method} />
             </div>
             
             <div class="space-y-6">
               {pt.examples?.map((ex: any) => (
-                <div class="bg-white dark:bg-slate-950 rounded-xl p-6 border border-gray-200 dark:border-slate-800 shadow-sm">
+                <div class="bg-white dark:bg-slate-900/90 rounded-xl p-6 border border-gray-200 dark:border-slate-700/70 shadow-sm">
                   <div class="mb-4" set:html={ex.question} />
-                  <div class="pt-4 border-t border-gray-100 dark:border-slate-800" set:html={ex.solution} />
+                  <div class="pt-4 border-t border-gray-100 dark:border-slate-700/60" set:html={ex.solution} />
                 </div>
               ))}
             </div>
@@ -236,7 +236,7 @@ const quizData = quizQuestions.map(q => ({
 
     <!-- Quick Quiz Section -->
     {quizQuestions.length > 0 && (
-      <div class="border-t border-gray-250 dark:border-slate-850 pt-8" id="quick-quiz-section">
+      <div class="border-t border-gray-200 dark:border-slate-800 pt-8" id="quick-quiz-section">
         <div class="flex items-center space-x-2 mb-6">
           <div class="w-2.5 h-5 rounded-sm bg-blue-600"></div>
           <h2 class="text-xl font-bold text-gray-900 dark:text-white">Luyện tập trắc nghiệm</h2>
@@ -303,7 +303,7 @@ const quizData = quizQuestions.map(q => ({
       </div>
     )}
       <!-- Next / Prev Buttons -->
-      <div class="flex items-center justify-between pt-8 border-t border-gray-250 dark:border-slate-850 mt-12 gap-4">
+      <div class="flex items-center justify-between pt-8 border-t border-gray-200 dark:border-slate-800 mt-12 gap-4">
         {prevLesson ? (
           <a href={"/" + subjectParam + "/" + getSlug(prevLesson.id)} class="flex-1 group flex flex-col p-4 rounded-2xl border border-gray-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700 bg-white dark:bg-slate-900 hover:shadow-md transition-all">
             <span class="text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-2 flex items-center">
@@ -570,6 +570,48 @@ const quizData = quizQuestions.map(q => ({
     });
   }
 </script>
+
+<style is:global>
+  @media (prefers-color-scheme: dark) {
+    .lesson-prose [style*="background"] {
+      background-color: rgba(30, 41, 59, 0.85) !important;
+      color: #e2e8f0 !important;
+    }
+    .lesson-prose [style*="background:#fff3cd"],
+    .lesson-prose [style*="background: #fff3cd"] {
+      background-color: rgba(120, 53, 15, 0.4) !important;
+      color: #fef3c7 !important;
+    }
+    .lesson-prose [style*="background:#d1ecf1"],
+    .lesson-prose [style*="background: #d1ecf1"] {
+      background-color: rgba(12, 74, 110, 0.45) !important;
+      color: #e0f2fe !important;
+    }
+    .lesson-prose [style*="background:#d4edda"],
+    .lesson-prose [style*="background: #d4edda"] {
+      background-color: rgba(6, 78, 59, 0.45) !important;
+      color: #d1fae5 !important;
+    }
+    .lesson-prose [style*="background:#f0f7ff"],
+    .lesson-prose [style*="background: #f0f7ff"] {
+      background-color: rgba(30, 58, 138, 0.4) !important;
+      color: #dbeafe !important;
+    }
+    .lesson-prose [style*="background:#fdf2f2"],
+    .lesson-prose [style*="background: #fdf2f2"] {
+      background-color: rgba(127, 29, 29, 0.4) !important;
+      color: #fee2e2 !important;
+    }
+    .lesson-prose [style*="background"] strong,
+    .lesson-prose [style*="background"] em {
+      color: inherit !important;
+    }
+    .lesson-prose table th,
+    .lesson-prose table td {
+      border-color: rgba(71, 85, 105, 0.7) !important;
+    }
+  }
+</style>
 
 <script>
   // Mobile sidebar toggle script

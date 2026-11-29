@@ -52,8 +52,10 @@ const { type = 'line', labels, data, label, id = 'chart-' + Date.now(), suggeste
       const label = container.getAttribute('data-label') || '';
       const suggestedMax = Number(container.getAttribute('data-suggested-max') || '10');
 
-      const isDark = document.documentElement.classList.contains('dark');
-      const textColor = isDark ? '#94a3b8' : '#64748b';
+      const isDark = document.documentElement.classList.contains('dark')
+        || document.body.classList.contains('dark')
+        || window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const textColor = isDark ? '#cbd5e1' : '#64748b';
       const gridColor = isDark ? 'rgba(51, 65, 85, 0.3)' : 'rgba(226, 232, 240, 0.7)';
       const primaryColor = '#3b82f6';
       

@@ -6,11 +6,6 @@ import { db } from '../../../../services/db';
 
 export const prerender = false;
 
-const user = Astro.locals.user;
-if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-  return Astro.redirect('/dashboard');
-}
-
 const subjects = await db.getSubjects();
 const allLessons = await getCollection('lessons');
 

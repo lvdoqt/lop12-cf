@@ -54,7 +54,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
 };
 ---
 
-<div class="bg-white border border-gray-250 dark:bg-slate-900 dark:border-slate-800/80 rounded-2xl p-6 shadow-sm mb-6 transition-colors duration-200">
+<div class="bg-white border border-gray-200 dark:bg-slate-900 dark:border-slate-800 rounded-2xl p-6 shadow-sm mb-6 transition-colors duration-200">
   <!-- Header: Question Number, Score (review) and Difficulty -->
   <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
     <span class="inline-flex items-center px-3.5 py-1.5 rounded-xl text-sm font-extrabold bg-blue-600 text-white shadow-sm">
@@ -139,27 +139,27 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
         const isSelected = selectedAnswers.includes(answer.id);
         const isCorrect = answer.is_correct;
         
-        let optionStyle = 'border-gray-250 dark:border-slate-800/80 hover:bg-gray-50 dark:hover:bg-slate-800/40 text-gray-700 dark:text-slate-300 cursor-pointer';
+        let optionStyle = 'border-gray-200 dark:border-slate-700/80 hover:bg-gray-50 dark:hover:bg-slate-800/60 text-gray-700 dark:text-slate-200 cursor-pointer';
         let iconMarkup = null;
 
         if (mode === 'take') {
           if (isSelected) {
-            optionStyle = 'border-blue-500 bg-blue-50/50 dark:border-blue-500 dark:bg-blue-950/20 text-blue-700 dark:text-blue-400 cursor-pointer';
+            optionStyle = 'border-blue-500 bg-blue-50/50 dark:border-blue-500 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 cursor-pointer';
           }
         } else if (mode === 'review') {
           if (isCorrect) {
-            optionStyle = 'border-emerald-500 bg-emerald-50/60 dark:border-emerald-500/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-400';
+            optionStyle = 'border-emerald-500 bg-emerald-50/60 dark:border-emerald-500/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300';
             iconMarkup = (
-              <span class="text-emerald-600 dark:text-emerald-400 ml-auto">
+              <span class="text-emerald-600 dark:text-emerald-300 ml-auto">
                 <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
                   <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
                 </svg>
               </span>
             );
           } else if (isSelected && !isCorrect) {
-            optionStyle = 'border-rose-500 bg-rose-50/60 dark:border-rose-500/50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-400';
+            optionStyle = 'border-rose-500 bg-rose-50/60 dark:border-rose-500/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300';
             iconMarkup = (
-              <span class="text-rose-600 dark:text-rose-400 ml-auto">
+              <span class="text-rose-600 dark:text-rose-300 ml-auto">
                 <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
                   <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 00-1.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd" />
                 </svg>
@@ -212,17 +212,17 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
         
         if (mode === 'review') {
           if (isOptionCorrect) {
-            statusStyle = 'border-emerald-500 bg-emerald-50/20 dark:bg-emerald-950/10 text-emerald-700 dark:text-emerald-400';
+            statusStyle = 'border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300';
           } else {
-            statusStyle = 'border-rose-500 bg-rose-50/20 dark:bg-rose-950/10 text-rose-700 dark:text-rose-400';
+            statusStyle = 'border-rose-500 bg-rose-50/30 dark:bg-rose-950/35 text-rose-700 dark:text-rose-300';
           }
         }
         
         return (
           <div class={`flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border transition-all gap-3 msq-row ${statusStyle}`} data-answer-id={answer.id}>
             <div class="flex items-start flex-1 min-w-0">
-              <span class="msq-letter w-6 h-6 rounded-lg bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-450 flex items-center justify-center font-bold text-xs mr-3 shrink-0 transition-colors">{optionLetter}</span>
-              <div class="msq-text text-sm md:text-base font-medium text-gray-700 dark:text-slate-300 leading-relaxed transition-colors [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" set:html={parseMarkdownWithMath(answer.content || '', true)} />
+              <span class="msq-letter w-6 h-6 rounded-lg bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-300 flex items-center justify-center font-bold text-xs mr-3 shrink-0 transition-colors">{optionLetter}</span>
+              <div class="msq-text text-sm md:text-base font-medium text-gray-700 dark:text-slate-200 leading-relaxed transition-colors [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" set:html={parseMarkdownWithMath(answer.content || '', true)} />
             </div>
             
             <div class="flex items-center gap-3 shrink-0 self-end sm:self-center">
@@ -237,7 +237,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
                     class={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all border ${
                       currentSelection === 'Đúng'
                         ? 'bg-blue-600 border-blue-600 text-white'
-                        : 'bg-gray-50 border-gray-200 text-gray-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-750'
+                        : 'bg-gray-50 border-gray-200 text-gray-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-700'
                     }`}
                   >
                     Đúng
@@ -251,7 +251,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
                     class={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all border ${
                       currentSelection === 'Sai'
                         ? 'bg-blue-600 border-blue-600 text-white'
-                        : 'bg-gray-50 border-gray-200 text-gray-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-750'
+                        : 'bg-gray-50 border-gray-200 text-gray-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-700'
                     }`}
                   >
                     Sai
@@ -259,19 +259,19 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
                 </div>
               ) : (
                 <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
-                  <span class="text-gray-400 dark:text-slate-500">Cậu chọn:</span>
+                  <span class="text-gray-500 dark:text-slate-400">Cậu chọn:</span>
                   <span class={`px-2.5 py-1 rounded-lg border font-bold ${
                     currentSelection === 'Đúng'
-                      ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/20 dark:border-blue-900 dark:text-blue-400'
+                      ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-300'
                       : currentSelection === 'Sai'
-                        ? 'bg-gray-50 border-gray-200 text-gray-700 dark:bg-slate-850 dark:border-slate-800 dark:text-slate-400'
-                        : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/20 dark:border-rose-900 dark:text-rose-400'
+                        ? 'bg-gray-50 border-gray-200 text-gray-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
+                        : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-300'
                   }`}>
                     {selectionText}
                   </span>
                   
-                  <span class="text-gray-400 dark:text-slate-500 ml-1">Đáp án:</span>
-                  <span class="px-2.5 py-1 rounded-lg border font-bold bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/20 dark:border-emerald-900 dark:text-emerald-400">
+                  <span class="text-gray-500 dark:text-slate-400 ml-1">Đáp án:</span>
+                  <span class="px-2.5 py-1 rounded-lg border font-bold bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
                     {correctChoice}
                   </span>
 
@@ -306,7 +306,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
           data-question-id={question.id}
           data-type="sa"
           placeholder="Nhập câu trả lời của cậu..."
-          class="sa-input w-full px-4 py-3 rounded-xl border border-gray-250 dark:border-slate-800/80 bg-transparent text-sm focus:border-blue-500 outline-none text-gray-800 dark:text-slate-100 transition-colors"
+          class="sa-input w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-slate-700 bg-transparent text-sm focus:border-blue-500 outline-none text-gray-800 dark:text-slate-100 transition-colors"
           value={selectedAnswers[0] || ''}
         />
       ) : (
@@ -356,7 +356,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
           data-question-id={question.id}
           data-type="tl"
           placeholder="Nhập bài làm / lời giải của cậu vào đây..."
-          class="tl-textarea w-full px-4 py-3 rounded-xl border border-gray-250 dark:border-slate-800/80 bg-transparent text-sm focus:border-blue-500 outline-none text-gray-800 dark:text-slate-100 transition-colors min-h-[150px] resize-y"
+          class="tl-textarea w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-slate-700 bg-transparent text-sm focus:border-blue-500 outline-none text-gray-800 dark:text-slate-100 transition-colors min-h-[150px] resize-y"
         >{selectedAnswers[0] || ''}</textarea>
       ) : (
         <div class="space-y-3">
@@ -373,7 +373,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
 
   <!-- Review Mode: Show Explanation -->
   {mode === 'review' && question.explanation && (
-    <div class="mt-6 p-4 rounded-xl bg-blue-50/40 border border-blue-100/30 dark:bg-slate-900/60 dark:border-slate-800/80">
+    <div class="mt-6 p-4 rounded-xl bg-blue-50/50 border border-blue-200/60 dark:bg-slate-800/70 dark:border-slate-700">
       <h4 class="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center mb-2">
         <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
@@ -381,7 +381,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
         Lời giải chi tiết:
       </h4>
       <div 
-        class="text-sm text-gray-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
+        class="text-sm text-gray-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
         set:html={parseMarkdownWithMath(question.explanation || '', false)}
       />
     </div>

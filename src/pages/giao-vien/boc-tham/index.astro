@@ -3,11 +3,6 @@ import Layout from '../../../layouts/Layout.astro';
 import RandomPicker from '../../../components/giao-vien/RandomPicker';
 
 export const prerender = false;
-
-const user = Astro.locals.user;
-if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-  return Astro.redirect('/dashboard');
-}
 ---
 
 <Layout title="Bốc thăm ngẫu nhiên — Công cụ giảng dạy">

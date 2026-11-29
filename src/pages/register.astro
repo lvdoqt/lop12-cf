@@ -14,8 +14,8 @@ export const prerender = false;
       border: 1px solid rgba(226, 232, 240, 0.8);
     }
     .dark .auth-card {
-      background: rgba(15, 23, 42, 0.85);
-      border: 1px solid rgba(51, 65, 85, 0.6);
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(71, 85, 105, 0.65);
     }
     .auth-bg {
       background: radial-gradient(ellipse at 20% 50%, rgba(99, 102, 241, 0.08) 0%, transparent 60%),
@@ -23,9 +23,9 @@ export const prerender = false;
                   radial-gradient(ellipse at 60% 90%, rgba(139, 92, 246, 0.05) 0%, transparent 60%);
     }
     .dark .auth-bg {
-      background: radial-gradient(ellipse at 20% 50%, rgba(99, 102, 241, 0.12) 0%, transparent 60%),
-                  radial-gradient(ellipse at 80% 20%, rgba(59, 130, 246, 0.1) 0%, transparent 60%),
-                  radial-gradient(ellipse at 60% 90%, rgba(139, 92, 246, 0.08) 0%, transparent 60%);
+      background: radial-gradient(ellipse at 20% 50%, rgba(99, 102, 241, 0.14) 0%, transparent 60%),
+                  radial-gradient(ellipse at 80% 20%, rgba(59, 130, 246, 0.12) 0%, transparent 60%),
+                  radial-gradient(ellipse at 60% 90%, rgba(139, 92, 246, 0.1) 0%, transparent 60%);
     }
     .input-field {
       background: rgba(248, 250, 252, 0.7);
@@ -33,9 +33,9 @@ export const prerender = false;
       transition: all 0.2s ease;
     }
     .dark .input-field {
-      background: rgba(30, 41, 59, 0.6);
-      border-color: rgba(51, 65, 85, 0.8);
-      color: #e2e8f0;
+      background: rgba(15, 23, 42, 0.75);
+      border-color: rgba(71, 85, 105, 0.85);
+      color: #f1f5f9;
     }
     .input-field:focus {
       background: rgba(255, 255, 255, 0.95);
@@ -44,9 +44,31 @@ export const prerender = false;
       outline: none;
     }
     .dark .input-field:focus {
-      background: rgba(30, 41, 59, 0.9);
+      background: rgba(15, 23, 42, 0.95);
       border-color: #818cf8;
-      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15);
+      box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.2);
+    }
+    @media (prefers-color-scheme: dark) {
+      .auth-card {
+        background: rgba(30, 41, 59, 0.9);
+        border: 1px solid rgba(71, 85, 105, 0.65);
+      }
+      .auth-bg {
+        background: radial-gradient(ellipse at 20% 50%, rgba(99, 102, 241, 0.14) 0%, transparent 60%),
+                    radial-gradient(ellipse at 80% 20%, rgba(59, 130, 246, 0.12) 0%, transparent 60%),
+                    radial-gradient(ellipse at 60% 90%, rgba(139, 92, 246, 0.1) 0%, transparent 60%);
+      }
+      .input-field {
+        background: rgba(15, 23, 42, 0.75);
+        border-color: rgba(71, 85, 105, 0.85);
+        color: #f1f5f9;
+      }
+      .input-field:focus {
+        background: rgba(15, 23, 42, 0.95);
+        border-color: #818cf8;
+        box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.2);
+      }
+      .pass-toggle:hover { color: #818cf8; }
     }
     .input-error {
       border-color: #f43f5e !important;
@@ -110,7 +132,7 @@ export const prerender = false;
         </a>
         <div>
           <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Tạo tài khoản mới ✨</h1>
-          <p class="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+          <p class="mt-1.5 text-sm text-slate-500 dark:text-slate-300">
             Đã có tài khoản?
             <a href="/login" class="font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300 ml-1 transition-colors">Đăng nhập →</a>
           </p>
@@ -138,7 +160,7 @@ export const prerender = false;
       <form id="register-form" class="space-y-4" novalidate>
         <!-- Full Name -->
         <div class="space-y-1.5">
-          <label for="fullname" class="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Họ và tên</label>
+          <label for="fullname" class="block text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Họ và tên</label>
           <div class="relative">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
               <svg class="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
@@ -153,7 +175,7 @@ export const prerender = false;
 
         <!-- Email -->
         <div class="space-y-1.5">
-          <label for="email" class="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Địa chỉ Email</label>
+          <label for="email" class="block text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Địa chỉ Email</label>
           <div class="relative">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
               <svg class="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
@@ -168,7 +190,7 @@ export const prerender = false;
 
         <!-- Password -->
         <div class="space-y-1.5">
-          <label for="password" class="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Mật khẩu</label>
+          <label for="password" class="block text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Mật khẩu</label>
           <div class="relative">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
               <svg class="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
@@ -197,7 +219,7 @@ export const prerender = false;
 
         <!-- Confirm Password -->
         <div class="space-y-1.5">
-          <label for="confirm-password" class="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Xác nhận mật khẩu</label>
+          <label for="confirm-password" class="block text-xs font-bold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Xác nhận mật khẩu</label>
           <div class="relative">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
               <svg class="w-4.5 h-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
@@ -230,7 +252,7 @@ export const prerender = false;
       </form>
 
       <!-- Terms note -->
-      <p class="text-center text-xs text-slate-400 dark:text-slate-500 pt-1">
+      <p class="text-center text-xs text-slate-400 dark:text-slate-400 pt-1">
         Bằng cách đăng ký, bạn đồng ý với
         <a href="/privacy" class="underline underline-offset-2 hover:text-indigo-500 transition-colors">Chính sách bảo mật</a>
         của chúng tôi.

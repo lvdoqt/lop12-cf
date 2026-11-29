@@ -688,9 +688,9 @@ const PICK_TYPE_ITEMS = [
                   Mô hình AI
                 </label>
                 <select id="gemini-model" class="w-full px-3.5 py-2.5 rounded-xl border border-indigo-200 dark:border-indigo-700/60 bg-white dark:bg-slate-900 text-sm text-ink dark:text-[#E8E0D0] focus:border-indigo-500 outline-none cursor-pointer">
-                  <option value="gemini-2.5-flash" selected>⚡ Gemini 2.5 Flash (Nhanh &amp; Đọc PDF chuẩn)</option>
-                  <option value="gemini-2.5-pro">🧠 Gemini 2.5 Pro (Chuyên sâu / Đề khó)</option>
-                  <option value="gemini-2.0-flash">🚀 Gemini 2.0 Flash (Tốc độ cao)</option>
+                  <option value="gemini-3.8-flash" selected>⚡ Gemini 3.8 Flash (Mới nhất · Khuyên dùng)</option>
+                  <option value="gemini-3.8-pro">🧠 Gemini 3.8 Pro (Chuyên sâu / Đề khó)</option>
+                  <option value="gemini-3.5-flash">🚀 Gemini 3.5 Flash</option>
                 </select>
               </div>
             </div>
@@ -867,7 +867,44 @@ const PICK_TYPE_ITEMS = [
           <!-- ============================================================ -->
           <!-- TAB 2: TẠO ĐỀ TỪ FILE WORD (.DOCX) & PDF (.PDF)              -->
           <!-- ============================================================ -->
-          <div id="file-section" class="space-y-6 hidden">
+          <div id="file-section" class="space-y-5 hidden">
+
+            <!-- Giải thích 2 cơ chế xử lý rõ ràng -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div class="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-200">
+                <p class="font-extrabold">📘 File Word (<code>.docx</code>) — Code thuần · Miễn phí · Không cần API Key</p>
+                <p class="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                  Văn bản → Văn bản, tự giải mã <strong>MathType &amp; Word Equation → LaTeX</strong>, tách ảnh upload lên <strong>Cloudinary</strong> lấy link chèn thẳng vào JSON trong &lt; 1 giây.
+                </p>
+              </div>
+              <div class="p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800/50 bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-900 dark:text-indigo-200">
+                <p class="font-extrabold">📕 File PDF (<code>.pdf</code>) — Dùng Gemini API Key đọc &amp; cắt hình</p>
+                <p class="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                  Dùng Gemini Vision đọc cả PDF gốc lẫn bản scan, tự cắt đồ thị/bảng biến thiên từ trang PDF rồi upload lên <strong>Cloudinary</strong>.
+                </p>
+              </div>
+            </div>
+
+            <!-- Cấu hình Cloudinary (tùy chọn nếu chưa thiết lập trong .env) -->
+            <details class="rounded-xl border border-sky-200/80 dark:border-sky-800/50 bg-sky-50/40 dark:bg-sky-950/15 overflow-hidden">
+              <summary class="px-4 py-2.5 cursor-pointer select-none text-xs font-bold text-sky-800 dark:text-sky-300 flex items-center justify-between">
+                <span>☁️ Cấu hình Cloudinary lưu hình ảnh tách từ Word / PDF <span class="font-normal text-slate-500">(tùy chọn nếu server chưa đặt biến môi trường)</span></span>
+                <span class="text-[11px] opacity-70">▼</span>
+              </summary>
+              <div class="p-4 pt-2 border-t border-sky-200/50 dark:border-sky-800/40 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="cloudinary-cloud-name" class="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Cloud Name (Cloudinary)</label>
+                  <input type="text" id="cloudinary-cloud-name" placeholder="VD: dxyz123abc" class="w-full px-3 py-2 rounded-lg border border-sky-200 dark:border-sky-700 bg-white dark:bg-slate-900 text-xs font-mono text-ink dark:text-white outline-none focus:border-sky-500" />
+                </div>
+                <div>
+                  <label for="cloudinary-upload-preset" class="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Unsigned Upload Preset</label>
+                  <input type="text" id="cloudinary-upload-preset" placeholder="VD: lop12_exams_unsigned" class="w-full px-3 py-2 rounded-lg border border-sky-200 dark:border-sky-700 bg-white dark:bg-slate-900 text-xs font-mono text-ink dark:text-white outline-none focus:border-sky-500" />
+                </div>
+                <p class="sm:col-span-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  Thông tin tự lưu trên trình duyệt của bạn. Nếu để trống, hệ thống sẽ tự dùng <code>CLOUDINARY_*</code> từ <code>.env</code> hoặc dự phòng bằng Supabase Storage.
+                </p>
+              </div>
+            </details>
 
             <!-- Khu vực tải File Đề + File Đáp án rời -->
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -882,7 +919,7 @@ const PICK_TYPE_ITEMS = [
                   1. Chọn hoặc kéo thả Tệp Đề Thi (<span class="text-rose-500">*</span>)
                 </div>
                 <p class="text-xs text-slate-500 dark:text-slate-400">
-                  Hỗ trợ <strong>.pdf</strong> (kể cả bản scan, MathType, TikZ) và <strong>.docx</strong> (Word 2010+) · Tối đa 20 MB
+                  <strong>.docx</strong> (Code thuần + MathType → LaTeX + Cloudinary) · <strong>.pdf</strong> (Gemini AI + cắt hình) · Tối đa 20 MB
                 </p>
                 <input type="file" id="exam-main-file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hidden" />
                 <span id="main-file-badge" class="hidden mt-1 px-3 py-1 rounded-full bg-blue-600 text-white text-xs font-bold max-w-full truncate"></span>
@@ -899,7 +936,7 @@ const PICK_TYPE_ITEMS = [
                   2. Đính kèm Tệp Đáp án / HDC rời <span class="font-normal text-xs text-slate-400">(Tùy chọn)</span>
                 </div>
                 <p class="text-xs text-slate-500 dark:text-slate-400">
-                  Dùng khi Bảng đáp án &amp; Lời giải lưu ở một file <strong>.pdf / .docx</strong> riêng biệt với file đề
+                  Dùng khi Bảng đáp án &amp; Lời giải lưu ở một file <strong>.docx / .pdf</strong> riêng biệt với file đề
                 </p>
                 <input type="file" id="exam-answer-file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hidden" />
                 <div class="flex items-center gap-2">
@@ -909,11 +946,11 @@ const PICK_TYPE_ITEMS = [
               </label>
             </div>
 
-            <!-- Tùy chọn bóc tách thông minh -->
-            <div class="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+            <!-- Tùy chọn bóc tách thông minh (chỉ áp dụng cho PDF dùng Gemini AI) -->
+            <div id="pdf-ai-options-box" class="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
               <div>
                 <label for="file-answer-strategy" class="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  Chế độ nhận diện Đáp án đúng
+                  Chế độ nhận diện Đáp án (PDF Gemini)
                 </label>
                 <select id="file-answer-strategy" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-ink dark:text-[#E8E0D0] outline-none">
                   <option value="extract_or_solve" selected>🔍 Lấy từ gạch chân / tô đỏ / bảng đáp án (thiếu thì AI giải)</option>
@@ -1099,11 +1136,15 @@ const PICK_TYPE_ITEMS = [
     uploadPendingImagesAndSerialize,
     type ImportedExamQuestion,
     type AnswerImportStrategy,
+    type CloudinaryClientConfig,
   } from '../../../lib/ai-file-import';
+  import { convertDocxToExamDirectly } from '../../../lib/docx-exam-parser';
   import type { PdfDocumentController } from '../../../lib/pdf-exam-parser';
 
   const STORAGE_KEY_GEMINI = 'lop12_admin_gemini_api_key';
   const STORAGE_KEY_MODEL = 'lop12_admin_gemini_model';
+  const STORAGE_KEY_CLOUD_NAME = 'lop12_cloudinary_cloud_name';
+  const STORAGE_KEY_CLOUD_PRESET = 'lop12_cloudinary_upload_preset';
 
   const initDataEl = document.getElementById('exam-new-init-data');
   const initData = initDataEl ? JSON.parse(initDataEl.textContent || '{}') : { baseUrl: '', allCategories: [] };
@@ -1338,7 +1379,15 @@ const PICK_TYPE_ITEMS = [
       keySavedBadge?.classList.remove('hidden');
     }
     const savedModel = localStorage.getItem(STORAGE_KEY_MODEL);
-    if (savedModel && modelSelect) modelSelect.value = savedModel;
+    if (savedModel && modelSelect) {
+      const hasOption = Array.from(modelSelect.options).some(opt => opt.value === savedModel);
+      if (hasOption) {
+        modelSelect.value = savedModel;
+      } else {
+        modelSelect.value = 'gemini-3.8-flash';
+        localStorage.setItem(STORAGE_KEY_MODEL, 'gemini-3.8-flash');
+      }
+    }
   } catch { /* ignore */ }
 
   function syncApiKeyStorage() {
@@ -1665,7 +1714,7 @@ const PICK_TYPE_ITEMS = [
     try {
       const result = await callGeminiGenerateExam({
         apiKey,
-        model: modelSelect?.value || 'gemini-2.5-flash',
+        model: modelSelect?.value || 'gemini-3.8-flash',
         prompt: promptEditor?.value || '',
         signal: activeAbortController.signal,
       });
@@ -1690,6 +1739,34 @@ const PICK_TYPE_ITEMS = [
   btnEditInJsonTab?.addEventListener('click', () => switchTab('json-section'));
 
   // ── 6. TAB 2: WORD (.DOCX) & PDF (.PDF) IMPORTER & SPLIT-SCREEN CROPPER ───
+  // Cloudinary config inputs
+  const cloudNameInput = document.getElementById('cloudinary-cloud-name') as HTMLInputElement | null;
+  const cloudPresetInput = document.getElementById('cloudinary-upload-preset') as HTMLInputElement | null;
+  const pdfAiOptionsBox = document.getElementById('pdf-ai-options-box');
+
+  try {
+    const savedCloud = localStorage.getItem(STORAGE_KEY_CLOUD_NAME);
+    const savedPreset = localStorage.getItem(STORAGE_KEY_CLOUD_PRESET);
+    if (savedCloud && cloudNameInput) cloudNameInput.value = savedCloud;
+    if (savedPreset && cloudPresetInput) cloudPresetInput.value = savedPreset;
+  } catch { /* ignore */ }
+
+  function getCloudinaryConfig(): CloudinaryClientConfig {
+    const cloudName = cloudNameInput?.value.trim() || '';
+    const uploadPreset = cloudPresetInput?.value.trim() || '';
+    try {
+      if (cloudName) localStorage.setItem(STORAGE_KEY_CLOUD_NAME, cloudName);
+      if (uploadPreset) localStorage.setItem(STORAGE_KEY_CLOUD_PRESET, uploadPreset);
+    } catch { /* ignore */ }
+    return { cloudName, uploadPreset };
+  }
+
+  function isDocxFile(f: File | null): boolean {
+    if (!f) return false;
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    return ext === 'docx' || f.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+
   function formatFileSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
@@ -1697,11 +1774,22 @@ const PICK_TYPE_ITEMS = [
   function updateSelectedFilesUi() {
     if (mainFileBadge) {
       if (selectedMainFile) {
-        mainFileBadge.textContent = `📎 ${selectedMainFile.name} (${formatFileSize(selectedMainFile.size)})`;
+        const modeTag = isDocxFile(selectedMainFile) ? 'Code thuần · Không cần API' : 'Gemini PDF Vision';
+        mainFileBadge.textContent = `📎 ${selectedMainFile.name} (${formatFileSize(selectedMainFile.size)}) · ${modeTag}`;
         mainFileBadge.classList.remove('hidden');
       } else {
         mainFileBadge.classList.add('hidden');
       }
+    }
+    const mainIsDocx = isDocxFile(selectedMainFile);
+    pdfAiOptionsBox?.classList.toggle('hidden', mainIsDocx);
+    if (fileBtnLabel && selectedMainFile) {
+      fileBtnLabel.textContent = mainIsDocx
+        ? 'Chuyển Word sang JSON ngay (Code thuần + Upload Cloudinary)'
+        : 'Bóc tách file PDF bằng Gemini AI';
+    }
+    if (fileBtnIcon && selectedMainFile) {
+      fileBtnIcon.textContent = mainIsDocx ? '⚡' : '✨';
     }
     if (answerFileBadge && btnClearAnswerFile) {
       if (selectedAnswerFile) {
@@ -2005,38 +2093,116 @@ const PICK_TYPE_ITEMS = [
 
   btnExtractFile?.addEventListener('click', async () => {
     if (!subjectSelect?.value) {
-      alert('Vui lòng chọn Môn học chính ở trên trước khi bóc tách đề.');
+      alert('Vui lòng chọn Môn học chính ở trên trước khi chuyển đổi đề.');
       subjectSelect?.focus();
       return;
     }
     if (!selectedMainFile) {
-      alert('Vui lòng chọn tệp Đề thi (.pdf hoặc .docx).');
+      alert('Vui lòng chọn tệp Đề thi (.docx hoặc .pdf).');
       return;
     }
-    const apiKey = apiKeyInput?.value.trim() || '';
-    if (!apiKey) {
-      alert('Vui lòng nhập Gemini API Key ở khung Kết nối Google Gemini API phía trên.');
-      apiKeyInput?.focus();
-      return;
-    }
-    syncApiKeyStorage();
 
     if (activePdfController) {
       activePdfController.destroy();
       activePdfController = null;
     }
 
+    const mainIsDocx = isDocxFile(selectedMainFile);
+    const cloudinaryCfg = getCloudinaryConfig();
+
+    // ── LUỒNG 1: FILE WORD (.DOCX) → CODE THUẦN (KHÔNG CẦN GEMINI API KEY) ──
+    if (mainIsDocx) {
+      if (btnExtractFile) btnExtractFile.disabled = true;
+      fileProgressBarWrap?.classList.remove('hidden');
+      if (fileProgressBar) fileProgressBar.style.width = '35%';
+      if (fileBtnIcon) fileBtnIcon.textContent = '⏳';
+      if (fileBtnLabel) fileBtnLabel.textContent = 'Đang giải mã Word, MathType & tách ảnh...';
+      if (fileStatusText) fileStatusText.textContent = '⚙️ Đang đọc văn bản, giải mã công thức MathType/OMML sang LaTeX bằng code thuần...';
+
+      try {
+        const docxRes = await convertDocxToExamDirectly(selectedMainFile, selectedAnswerFile);
+        importedQuestionsState = docxRes.questions as ImportedExamQuestion[];
+        importedTitleState = docxRes.title;
+        if (titleInput && !titleInput.value.trim() && docxRes.title) {
+          titleInput.value = docxRes.title;
+        }
+
+        // Upload extracted images immediately to Cloudinary (or Supabase fallback) to populate real links in JSON!
+        const hasImages = importedQuestionsState.some(q => Boolean(q._pendingBlob || ((q as any)._inlineImages?.length > 0)));
+        if (hasImages) {
+          if (fileProgressBar) fileProgressBar.style.width = '72%';
+          if (fileStatusText) fileStatusText.textContent = `☁️ Đang tải ${docxRes.images.length} hình ảnh tách từ Word lên Cloudinary...`;
+          const finalJson = await uploadPendingImagesAndSerialize(
+            importedQuestionsState,
+            baseUrl,
+            importedTitleState,
+            cloudinaryCfg
+          );
+          if (jsonDataEl) jsonDataEl.value = finalJson;
+          // Refresh state with uploaded Cloudinary URLs so preview & submit use final URLs
+          const parsedWithUrls = parseAiExamJson(finalJson);
+          importedQuestionsState = parsedWithUrls.questions;
+        } else {
+          syncDraftImportedJson();
+        }
+
+        const allWarns = [...docxRes.warnings, ...docxRes.saWarnings];
+        if (fileWarningsBanner) {
+          if (allWarns.length > 0) {
+            fileWarningsBanner.innerHTML = `<p class="font-extrabold">⚠️ Lưu ý khi chuyển đổi Word:</p><ul class="list-disc pl-4 space-y-0.5">${allWarns.map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`;
+            fileWarningsBanner.classList.remove('hidden');
+          } else {
+            fileWarningsBanner.classList.add('hidden');
+          }
+        }
+
+        pdfViewerWrap?.classList.add('hidden');
+        pdfPageControls?.classList.add('hidden');
+        if (docxViewerWrap) {
+          docxViewerWrap.textContent = docxRes.annotatedText;
+          docxViewerWrap.classList.remove('hidden');
+        }
+
+        fileSplitReview?.classList.remove('hidden');
+        renderFileSplitQuestionsList();
+        updateReadyQuestionsIndicator();
+
+        if (fileProgressBar) fileProgressBar.style.width = '100%';
+        const mtNote = docxRes.decodedMathTypeCount > 0 ? ` · Giải mã ${docxRes.decodedMathTypeCount} công thức MathType → LaTeX` : '';
+        const imgNote = docxRes.images.length > 0 ? ` · Đã upload ${docxRes.images.length} ảnh` : '';
+        if (fileStatusText) {
+          fileStatusText.textContent = `✅ Chuyển Word → JSON hoàn tất (${docxRes.questions.length} câu${mtNote}${imgNote})! Kiểm tra bên dưới rồi bấm "Tạo đề thi".`;
+        }
+      } catch (err: any) {
+        if (fileStatusText) fileStatusText.textContent = `❌ Lỗi đọc file Word: ${err?.message}`;
+      } finally {
+        if (btnExtractFile) btnExtractFile.disabled = false;
+        if (fileBtnIcon) fileBtnIcon.textContent = '⚡';
+        if (fileBtnLabel) fileBtnLabel.textContent = 'Chuyển lại Word sang JSON (Code thuần)';
+      }
+      return;
+    }
+
+    // ── LUỒNG 2: FILE PDF (.PDF) → DÙNG GEMINI API KEY ĐỌC & CẮT HÌNH ──
+    const apiKey = apiKeyInput?.value.trim() || '';
+    if (!apiKey) {
+      alert('File PDF cần Gemini API Key để đọc công thức và cắt hình. Vui lòng nhập Gemini API Key ở khung phía trên.');
+      apiKeyInput?.focus();
+      return;
+    }
+    syncApiKeyStorage();
+
     activeAbortController = new AbortController();
     if (btnExtractFile) btnExtractFile.disabled = true;
     btnCancelFile?.classList.remove('hidden');
     fileProgressBarWrap?.classList.remove('hidden');
     if (fileBtnIcon) fileBtnIcon.textContent = '⏳';
-    if (fileBtnLabel) fileBtnLabel.textContent = 'Đang đọc & số hóa đề thi...';
+    if (fileBtnLabel) fileBtnLabel.textContent = 'Gemini AI đang đọc file PDF...';
 
     try {
       const res = await extractExamFromFilesWithGemini({
         apiKey,
-        model: modelSelect?.value || 'gemini-2.5-flash',
+        model: modelSelect?.value || 'gemini-3.8-flash',
         mainFile: selectedMainFile,
         answerFile: selectedAnswerFile,
         subjectName: getSelectedSubjectName(),
@@ -2073,13 +2239,6 @@ const PICK_TYPE_ITEMS = [
         pdfPageControls?.classList.remove('hidden');
         docxViewerWrap?.classList.add('hidden');
         await renderCurrentPdfPage();
-      } else {
-        pdfViewerWrap?.classList.add('hidden');
-        pdfPageControls?.classList.add('hidden');
-        if (docxViewerWrap) {
-          docxViewerWrap.textContent = res.docxRawPreview || '';
-          docxViewerWrap.classList.remove('hidden');
-        }
       }
 
       syncDraftImportedJson();
@@ -2087,7 +2246,7 @@ const PICK_TYPE_ITEMS = [
       renderFileSplitQuestionsList();
 
       if (fileProgressBar) fileProgressBar.style.width = '100%';
-      if (fileStatusText) fileStatusText.textContent = `✅ Đã bóc tách thành công ${res.questions.length} mục câu hỏi! Đối chiếu bên dưới rồi bấm "Tạo đề thi".`;
+      if (fileStatusText) fileStatusText.textContent = `✅ Đã bóc tách thành công ${res.questions.length} mục câu hỏi từ PDF! Đối chiếu bên dưới rồi bấm "Tạo đề thi".`;
     } catch (err: any) {
       if (fileStatusText) {
         fileStatusText.textContent = err?.name === 'AbortError' ? '⚠️ Đã hủy bóc tách tệp.' : `❌ ${err?.message}`;
@@ -2096,8 +2255,8 @@ const PICK_TYPE_ITEMS = [
       activeAbortController = null;
       if (btnExtractFile) btnExtractFile.disabled = false;
       btnCancelFile?.classList.add('hidden');
-      if (fileBtnIcon) fileBtnIcon.textContent = '📄';
-      if (fileBtnLabel) fileBtnLabel.textContent = 'Bóc tách lại từ File';
+      if (fileBtnIcon) fileBtnIcon.textContent = '✨';
+      if (fileBtnLabel) fileBtnLabel.textContent = 'Bóc tách lại file PDF bằng Gemini AI';
     }
   });
 
@@ -2105,8 +2264,13 @@ const PICK_TYPE_ITEMS = [
 
   btnSyncFileToJson?.addEventListener('click', async () => {
     if (importedQuestionsState.length > 0) {
-      btnSyncFileToJson.textContent = '⏳ Đang tải ảnh & chuyển sang JSON...';
-      const finalJson = await uploadPendingImagesAndSerialize(importedQuestionsState, baseUrl, importedTitleState);
+      btnSyncFileToJson.textContent = '⏳ Đang tải ảnh lên Cloudinary & chuyển sang JSON...';
+      const finalJson = await uploadPendingImagesAndSerialize(
+        importedQuestionsState,
+        baseUrl,
+        importedTitleState,
+        getCloudinaryConfig()
+      );
       if (jsonDataEl) jsonDataEl.value = finalJson;
       btnSyncFileToJson.textContent = '🧩 Mở xem trên Tab JSON →';
     }
@@ -2122,10 +2286,15 @@ const PICK_TYPE_ITEMS = [
       e.preventDefault();
       isUploadingPendingImages = true;
       if (btnSubmitExam) btnSubmitExam.disabled = true;
-      if (submitExamLabel) submitExamLabel.textContent = '☁️ Đang tải hình vẽ lên máy chủ...';
+      if (submitExamLabel) submitExamLabel.textContent = '☁️ Đang tải hình vẽ lên Cloudinary...';
 
       try {
-        const finalJson = await uploadPendingImagesAndSerialize(importedQuestionsState, baseUrl, importedTitleState);
+        const finalJson = await uploadPendingImagesAndSerialize(
+          importedQuestionsState,
+          baseUrl,
+          importedTitleState,
+          getCloudinaryConfig()
+        );
         if (jsonDataEl) jsonDataEl.value = finalJson;
         formEl.submit();
       } catch (err: any) {

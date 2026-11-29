@@ -812,6 +812,13 @@ export function parseAiExamJson(rawText: string): {
   };
 }
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
+function extractRecommendedModelFromError(detail: string): string | null {
+  const match = detail.match(/use\s+models\/(gemini-[a-z0-9.-]+)/i);
+  return match ? match[1] : null;
+}
+
 export async function callGeminiGenerateExam(params: {
   apiKey: string;
   model: string;
@@ -823,26 +830,29 @@ export async function callGeminiGenerateExam(params: {
     throw new Error('Vui lòng nhập Gemini API Key để tạo đề bằng AI.');
   }
 
-  const model = params.model || 'gemini-2.5-flash';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal: params.signal,
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: params.prompt }],
+  const doRequest = async (modelName: string) => {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(key)}`;
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: params.signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: params.prompt }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.4,
+          responseMimeType: 'application/json',
         },
-      ],
-      generationConfig: {
-        temperature: 0.4,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+      }),
+    });
+  };
+
+  let activeModel = params.model || DEFAULT_GEMINI_MODEL;
+  let res = await doRequest(activeModel);
 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
@@ -852,13 +862,33 @@ export async function callGeminiGenerateExam(params: {
     } catch {
       // ignore json parse failure
     }
-    if (res.status === 400 && detail.toLowerCase().includes('api key')) {
-      throw new Error('Gemini API Key không hợp lệ. Vui lòng kiểm tra lại key từ Google AI Studio.');
+
+    // Auto-retry once if the chosen model was retired/unavailable
+    if (res.status === 404 || /no longer available|not found/i.test(detail)) {
+      const fallbackModel = extractRecommendedModelFromError(detail) || (activeModel !== DEFAULT_GEMINI_MODEL ? DEFAULT_GEMINI_MODEL : null);
+      if (fallbackModel && fallbackModel !== activeModel) {
+        activeModel = fallbackModel;
+        res = await doRequest(activeModel);
+        if (!res.ok) {
+          try {
+            const retryErr = await res.json();
+            detail = retryErr?.error?.message || `HTTP ${res.status}`;
+          } catch {
+            detail = `HTTP ${res.status}`;
+          }
+        }
+      }
     }
-    if (res.status === 429) {
-      throw new Error('API Key đã chạm giới hạn tần suất (Quota/Rate limit 429). Vui lòng đợi 30 giây hoặc đổi sang model khác.');
+
+    if (!res.ok) {
+      if (res.status === 400 && detail.toLowerCase().includes('api key')) {
+        throw new Error('Gemini API Key không hợp lệ. Vui lòng kiểm tra lại key từ Google AI Studio.');
+      }
+      if (res.status === 429) {
+        throw new Error('API Key đã chạm giới hạn tần suất (Quota/Rate limit 429). Vui lòng đợi 30 giây hoặc đổi sang model khác.');
+      }
+      throw new Error(`Lỗi gọi Gemini API (${activeModel}): ${detail}`);
     }
-    throw new Error(`Lỗi gọi Gemini API: ${detail}`);
   }
 
   const data = await res.json();

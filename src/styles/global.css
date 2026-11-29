@@ -28,6 +28,10 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
   html, body {
     @apply min-h-screen font-sans antialiased scroll-smooth;
   }
@@ -38,6 +42,20 @@
 
   body.dark {
     @apply bg-[#1A1A2E] text-[#E8E0D0];
+  }
+
+  @media (prefers-color-scheme: dark) {
+    body {
+      @apply bg-[#1A1A2E] text-[#E8E0D0];
+    }
+
+    ::-webkit-scrollbar-thumb {
+      @apply bg-[#3A3A5C] rounded;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      @apply bg-[#4A4A6C];
+    }
   }
 
   ::-webkit-scrollbar {
@@ -61,64 +79,74 @@
   }
 }
 
-.glass {
-  background: rgba(253, 248, 240, 0.7);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
+@layer components {
+  .glass {
+    background: rgba(253, 248, 240, 0.7);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
 
-.dark .glass {
-  background: rgba(26, 26, 46, 0.7);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
+  .dark .glass {
+    background: rgba(26, 26, 46, 0.7);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
 
-.katex-display {
-  @apply my-3 py-2 px-1 overflow-x-auto text-center;
-}
+  @media (prefers-color-scheme: dark) {
+    .glass {
+      background: rgba(26, 26, 46, 0.7);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+  }
 
-.ink-text {
-  @apply font-serif tracking-wide;
-}
+  .katex-display {
+    @apply my-3 py-2 px-1 overflow-x-auto text-center;
+  }
 
-.ink-divider {
-  @apply flex items-center justify-center gap-3 my-14 select-none;
-}
-.ink-divider::before,
-.ink-divider::after {
-  content: '';
-  @apply h-px flex-1;
-  background: linear-gradient(to right, transparent, theme('colors.gold.500 / 0.3'), transparent);
-}
-.ink-divider span {
-  @apply text-gold-500/50 text-lg;
-}
+  .ink-text {
+    @apply font-serif tracking-wide;
+  }
 
-.ink-card {
-  @apply bg-white/90 dark:bg-[#22223A]/90 backdrop-blur-sm
-         border border-scholar dark:border-[#3A3A5C]/80
-         rounded-lg
-         hover:shadow-lg hover:shadow-vermillion-500/5
-         transition-all duration-300;
-}
+  .ink-divider {
+    @apply flex items-center justify-center gap-3 my-14 select-none;
+  }
+  .ink-divider::before,
+  .ink-divider::after {
+    content: '';
+    @apply h-px flex-1;
+    background: linear-gradient(to right, transparent, theme('colors.gold.500 / 0.3'), transparent);
+  }
+  .ink-divider span {
+    @apply text-gold-500/50 text-lg;
+  }
 
-.section-title {
-  @apply font-serif text-3xl md:text-4xl font-bold tracking-wide text-ink dark:text-[#E8E0D0];
-}
+  .ink-card {
+    @apply bg-white/90 dark:bg-[#22223A]/90 backdrop-blur-sm
+           border border-scholar dark:border-[#3A3A5C]/80
+           rounded-lg
+           hover:shadow-lg hover:shadow-vermillion-500/5
+           transition-all duration-300;
+  }
 
-.section-subtitle {
-  @apply text-sm text-[#8A7E72] dark:text-[#8A8A9E] font-medium mt-1.5;
-}
+  .section-title {
+    @apply font-serif text-3xl md:text-4xl font-bold tracking-wide text-ink dark:text-[#E8E0D0];
+  }
 
-.section-box-blue {
-  @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-blue-50/70 dark:bg-blue-950/20 border-blue-200/50 dark:border-blue-900/30;
-}
-.section-box-amber {
-  @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-amber-50/70 dark:bg-amber-950/20 border-amber-200/50 dark:border-amber-900/30;
-}
-.section-box-emerald {
-  @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/50 dark:border-emerald-900/30;
-}
-.section-box-purple {
-  @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-purple-50/70 dark:bg-purple-950/20 border-purple-200/50 dark:border-purple-900/30;
+  .section-subtitle {
+    @apply text-sm text-[#8A7E72] dark:text-slate-300 font-medium mt-1.5;
+  }
+
+  .section-box-blue {
+    @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/50 dark:border-blue-900/40;
+  }
+  .section-box-amber {
+    @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/50 dark:border-amber-900/40;
+  }
+  .section-box-emerald {
+    @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/50 dark:border-emerald-900/40;
+  }
+  .section-box-purple {
+    @apply rounded-2xl p-8 md:p-10 border transition-colors duration-300 bg-purple-50/70 dark:bg-purple-950/30 border-purple-200/50 dark:border-purple-900/40;
+  }
 }

@@ -101,7 +101,7 @@ const breadcrumbs = [
   <div class="space-y-6">
     <!-- Back breadcrumb & Header -->
     <div>
-      <a href="/ly-thuyet" class="inline-flex items-center text-xs font-bold text-gray-400 hover:text-gray-600 dark:hover:text-slate-350 transition-colors uppercase tracking-wider mb-2">
+      <a href="/ly-thuyet" class="inline-flex items-center text-xs font-bold text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200 transition-colors uppercase tracking-wider mb-2">
         <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
         </svg>
@@ -109,7 +109,7 @@ const breadcrumbs = [
       </a>
       
       <h1 class="text-3xl font-extrabold text-gray-900 dark:text-white tracking-tight">{subject.name}</h1>
-      <p class="text-sm text-gray-500 dark:text-slate-455 mt-1">
+      <p class="text-sm text-gray-500 dark:text-slate-300 mt-1">
         Cổng thông tin tự học và luyện thi trắc nghiệm môn {subject.name} lớp 12.
       </p>
     </div>
@@ -135,7 +135,7 @@ const breadcrumbs = [
       <!-- Lessons Tab -->
       <div id="tab-lessons-content" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {lessons.length === 0 ? (
-          <div class="col-span-full text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-gray-250 dark:border-slate-800">
+          <div class="col-span-full text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800">
             <p class="text-sm text-gray-500 dark:text-slate-400">Môn học này hiện chưa có bài giảng nào được đăng tải.</p>
           </div>
         ) : (
@@ -271,7 +271,7 @@ const breadcrumbs = [
 
       if (exams.length === 0) {
         examsListContainer.innerHTML = `
-          <div class="col-span-full text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-gray-250 dark:border-slate-800">
+          <div class="col-span-full text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800">
             <p class="text-sm text-gray-500 dark:text-slate-400">Môn học này hiện chưa có đề thi trắc nghiệm nào.</p>
           </div>
         `;
@@ -286,7 +286,7 @@ const breadcrumbs = [
 
               <div>
                 <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
-                  <span class="text-xs font-bold text-[#8A7E72] dark:text-[#8A8A9E]">
+                  <span class="text-xs font-bold text-[#8A7E72] dark:text-slate-300">
                     Môn ${subjectName}
                   </span>
 
@@ -301,7 +301,7 @@ const breadcrumbs = [
               </div>
 
               <div class="mt-6 pt-4 border-t border-scholar/60 dark:border-[#3A3A5C]/60 flex items-center justify-between">
-                <div class="flex items-center space-x-3 text-xs text-[#A89888] dark:text-[#6A6A8A]">
+                <div class="flex items-center space-x-3 text-xs text-[#A89888] dark:text-slate-400">
                   <span class="flex items-center">
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
