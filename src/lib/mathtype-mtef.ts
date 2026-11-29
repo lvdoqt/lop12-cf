@@ -1,36 +1,30 @@
 /**
- * Pure TypeScript Compound File Binary (OLE2 / CFB) + MathType MTEF (v3 & v5) to LaTeX converter.
+ * Pure TypeScript Compound File Binary (OLE2 / CFB) + MathType MTEF v5 to LaTeX converter.
  * Decodes `word/embeddings/oleObject*.bin` embedded by MathType 5/6/7 and Microsoft Equation 3.0
  * directly in the browser without any server binary or AI API.
+ * Ported & verified against https://json.lop12.com/
  */
 
 const FREESECT = 0xffffffff;
 const ENDOFCHAIN = 0xfffffffe;
-const FATSECT = 0xfffffffd;
-const DIFSECT = 0xfffffffc;
 
 /**
- * Extracts the `Equation Native` stream from an OLE2 Compound File Binary (`oleObject*.bin`).
+ * Extracts a named stream (default: `Equation Native`) from an OLE2 Compound File Binary (`oleObject*.bin`).
  */
-export function extractEquationNativeStream(buffer: ArrayBuffer): Uint8Array | null {
-  const bytes = new Uint8Array(buffer);
+export function extractEquationNativeStream(
+  buffer: ArrayBuffer | Uint8Array,
+  streamName = 'Equation Native'
+): Uint8Array | null {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   if (bytes.length < 512) return null;
 
   // Verify OLE2 magic header: D0 CF 11 E0 A1 B1 1A E1
-  if (
-    bytes[0] !== 0xd0 ||
-    bytes[1] !== 0xcf ||
-    bytes[2] !== 0x11 ||
-    bytes[3] !== 0xe0 ||
-    bytes[4] !== 0xa1 ||
-    bytes[5] !== 0xb1 ||
-    bytes[6] !== 0x1a ||
-    bytes[7] !== 0xe1
-  ) {
-    return null;
+  const magic = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  for (let i = 0; i < 8; i++) {
+    if (bytes[i] !== magic[i]) return null;
   }
 
-  const view = new DataView(buffer);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sectorShift = view.getUint16(30, true);
   const miniSectorShift = view.getUint16(32, true);
   const sectorSize = 1 << sectorShift; // typically 512 or 4096
@@ -38,195 +32,226 @@ export function extractEquationNativeStream(buffer: ArrayBuffer): Uint8Array | n
   const firstDirSector = view.getUint32(48, true);
   const miniStreamCutoff = view.getUint32(56, true); // typically 4096
   const firstMiniFatSector = view.getUint32(60, true);
-  const numMiniFatSectors = view.getUint32(64, true);
+  const firstDifatSector = view.getUint32(68, true);
 
   const sectorOffset = (sect: number) => (sect + 1) * sectorSize;
 
-  // 1. Build FAT table from DIFAT entries in header (up to 109 FAT sectors)
+  // 1. Collect FAT sector indices from header DIFAT (109 entries) + extended DIFAT chain
   const fatSectors: number[] = [];
   for (let i = 0; i < 109; i++) {
     const s = view.getUint32(76 + i * 4, true);
-    if (s === FREESECT || s === ENDOFCHAIN || s === FATSECT || s === DIFSECT) break;
+    if (s === FREESECT) break;
     fatSectors.push(s);
   }
 
+  let difatSect = firstDifatSector;
+  let difatGuard = 0;
+  while (difatSect !== ENDOFCHAIN && difatSect !== FREESECT && difatGuard++ < 100000) {
+    const off = sectorOffset(difatSect);
+    if (off + sectorSize > bytes.length) break;
+    const entriesPerSect = sectorSize / 4 - 1;
+    for (let i = 0; i < entriesPerSect; i++) {
+      const s = view.getUint32(off + i * 4, true);
+      if (s !== FREESECT) fatSectors.push(s);
+    }
+    difatSect = view.getUint32(off + entriesPerSect * 4, true);
+  }
+
+  // 2. Build full FAT table
   const fat: number[] = [];
   for (const fs of fatSectors) {
     const off = sectorOffset(fs);
     if (off + sectorSize > bytes.length) continue;
-    for (let j = 0; j < sectorSize; j += 4) {
-      fat.push(view.getUint32(off + j, true));
+    for (let i = 0; i < sectorSize / 4; i++) {
+      fat.push(view.getUint32(off + i * 4, true));
     }
   }
 
-  const readChain = (startSector: number, maxLen?: number): Uint8Array => {
+  const readFatChain = (startSect: number): Uint8Array => {
     const chunks: Uint8Array[] = [];
-    let cur = startSector;
+    let cur = startSect;
     let total = 0;
     let guard = 0;
-    while (cur !== ENDOFCHAIN && cur !== FREESECT && cur < fat.length && guard++ < 4096) {
+    while (cur !== ENDOFCHAIN && cur !== FREESECT && guard++ < 1000000) {
       const off = sectorOffset(cur);
       if (off + sectorSize > bytes.length) break;
       chunks.push(bytes.subarray(off, off + sectorSize));
       total += sectorSize;
-      if (maxLen !== undefined && total >= maxLen) break;
-      cur = fat[cur];
+      const next = fat[cur];
+      if (next === undefined) break;
+      cur = next;
     }
-    const out = new Uint8Array(maxLen !== undefined ? Math.min(total, maxLen) : total);
+    const out = new Uint8Array(total);
     let pos = 0;
     for (const c of chunks) {
-      const len = Math.min(c.length, out.length - pos);
-      if (len <= 0) break;
-      out.set(c.subarray(0, len), pos);
-      pos += len;
+      out.set(c, pos);
+      pos += c.length;
     }
     return out;
   };
 
-  // 2. Read directory entries (128 bytes each)
-  const dirBytes = readChain(firstDirSector);
+  // 3. Build Mini-FAT table
+  const miniFat: number[] = [];
+  {
+    let cur = firstMiniFatSector;
+    let guard = 0;
+    while (cur !== ENDOFCHAIN && cur !== FREESECT && guard++ < 100000) {
+      const off = sectorOffset(cur);
+      if (off + sectorSize > bytes.length) break;
+      for (let i = 0; i < sectorSize / 4; i++) {
+        miniFat.push(view.getUint32(off + i * 4, true));
+      }
+      const next = fat[cur];
+      if (next === undefined) break;
+      cur = next;
+    }
+  }
+
+  // 4. Parse Directory entries (128 bytes each)
+  const dirBytes = readFatChain(firstDirSector);
   const dirView = new DataView(dirBytes.buffer, dirBytes.byteOffset, dirBytes.byteLength);
 
-  let rootStartSector = ENDOFCHAIN;
-  let rootSize = 0;
-  let eqStartSector = ENDOFCHAIN;
-  let eqSize = 0;
+  interface DirEntry {
+    name: string;
+    type: number;
+    startSector: number;
+    size: number;
+  }
 
+  const entries: DirEntry[] = [];
   for (let off = 0; off + 128 <= dirBytes.length; off += 128) {
     const nameLen = dirView.getUint16(off + 64, true);
-    const entryType = dirBytes[off + 66]; // 5 = Root, 2 = Stream
-    if (entryType === 0 || nameLen < 2 || nameLen > 64) continue;
-
+    if (nameLen <= 0) continue;
     let name = '';
-    for (let k = 0; k < nameLen - 2; k += 2) {
-      name += String.fromCharCode(dirView.getUint16(off + k, true));
+    for (let k = 0; k < nameLen - 2 && k < 64; k += 2) {
+      const code = dirView.getUint16(off + k, true);
+      if (code === 0) break;
+      name += String.fromCharCode(code);
     }
-
-    const startSect = dirView.getUint32(off + 116, true);
+    const type = dirBytes[off + 66]; // 5 = Root, 2 = Stream
+    const startSector = dirView.getUint32(off + 116, true);
     const size = dirView.getUint32(off + 120, true);
+    entries.push({ name, type, startSector, size });
+  }
 
-    if (entryType === 5) {
-      rootStartSector = startSect;
-      rootSize = size;
-    } else if (entryType === 2 && name.toLowerCase() === 'equation native') {
-      eqStartSector = startSect;
-      eqSize = size;
+  const rootEntry = entries.find(e => e.type === 5);
+  const miniStream = rootEntry ? readFatChain(rootEntry.startSector) : null;
+
+  const readMiniChain = (startSect: number, size: number): Uint8Array => {
+    if (!miniStream) return new Uint8Array(0);
+    const out = new Uint8Array(size);
+    let cur = startSect;
+    let pos = 0;
+    let guard = 0;
+    while (cur !== ENDOFCHAIN && cur !== FREESECT && pos < size && guard++ < 1000000) {
+      const mOff = cur * miniSectorSize;
+      if (mOff >= miniStream.length) break;
+      const len = Math.min(miniSectorSize, size - pos, miniStream.length - mOff);
+      out.set(miniStream.subarray(mOff, mOff + len), pos);
+      pos += len;
+      const next = miniFat[cur];
+      if (next === undefined) break;
+      cur = next;
     }
+    return out;
+  };
+
+  const targetLower = streamName.toLowerCase();
+  const target = entries.find(e => e.name.toLowerCase() === targetLower);
+  if (!target) return null;
+
+  if (target.size < miniStreamCutoff && miniStream) {
+    return readMiniChain(target.startSector, target.size);
   }
-
-  if (eqStartSector === ENDOFCHAIN || eqSize <= 0) return null;
-
-  // 3. Read from regular FAT or Mini-FAT depending on cutoff
-  if (eqSize >= miniStreamCutoff || rootStartSector === ENDOFCHAIN) {
-    return readChain(eqStartSector, eqSize);
-  }
-
-  // Read Mini-Stream (stored in Root Entry's chain) and Mini-FAT
-  const miniStream = readChain(rootStartSector, rootSize);
-  const miniFatBytes =
-    numMiniFatSectors > 0 && firstMiniFatSector !== ENDOFCHAIN
-      ? readChain(firstMiniFatSector, numMiniFatSectors * sectorSize)
-      : new Uint8Array(0);
-  const miniFatView = new DataView(miniFatBytes.buffer, miniFatBytes.byteOffset, miniFatBytes.byteLength);
-  const miniFatCount = Math.floor(miniFatBytes.length / 4);
-
-  const out = new Uint8Array(eqSize);
-  let cur = eqStartSector;
-  let pos = 0;
-  let guard = 0;
-  while (cur !== ENDOFCHAIN && cur !== FREESECT && pos < eqSize && guard++ < 4096) {
-    const mOff = cur * miniSectorSize;
-    if (mOff >= miniStream.length) break;
-    const len = Math.min(miniSectorSize, eqSize - pos, miniStream.length - mOff);
-    out.set(miniStream.subarray(mOff, mOff + len), pos);
-    pos += len;
-    cur = cur < miniFatCount ? miniFatView.getUint32(cur * 4, true) : ENDOFCHAIN;
-  }
-  return out;
+  return readFatChain(target.startSector).slice(0, target.size);
 }
 
-// ── MTEF Record & Option Constants ────────────────────────────────────────────
-const REC_END = 0;
-const REC_LINE = 1;
-const REC_CHAR = 2;
-const REC_TMPL = 3;
-const REC_PILE = 4;
-const REC_MATRIX = 5;
-const REC_EMBELL = 6;
-const REC_RULER = 7;
-const REC_FONT_STYLE_DEF = 8;
-const REC_SIZE = 9;
-const REC_FULL = 10;
-const REC_SUB = 11;
-const REC_SUB2 = 12;
-const REC_SYM = 13;
-const REC_SUBSYM = 14;
-const REC_COLOR = 15;
-const REC_COLOR_DEF = 16;
-const REC_FONT_DEF = 17;
-const REC_EQN_PREFS = 18;
-const REC_ENCODING_DEF = 19;
-
-const OPT_NUDGE = 0x08;
-const OPT_CHAR_EMBELL = 0x01;
-const OPT_CHAR_FUNC_START = 0x02;
-const OPT_CHAR_ENC_CHAR_8 = 0x04;
-const OPT_CHAR_ENC_CHAR_16 = 0x10;
-const OPT_CHAR_ENC_NO_MTCODE = 0x20;
-const OPT_LINE_NULL = 0x01;
-const OPT_LINE_LSPACE = 0x04;
-const OPT_LP_RULER = 0x02;
+// ── MTEF Character & Embellishment Maps ───────────────────────────────────────
 
 const UNICODE_TO_LATEX: Record<number, string> = {
-  0x00b1: '\\pm ',
   0x00d7: '\\times ',
   0x00f7: '\\div ',
-  0x00b7: '\\cdot ',
-  0x00b0: '^\\circ ',
-  0x2026: '\\dots ',
-  0x2200: '\\forall ',
-  0x2202: '\\partial ',
-  0x2203: '\\exists ',
-  0x2205: '\\emptyset ',
-  0x2207: '\\nabla ',
-  0x2208: '\\in ',
-  0x2209: '\\notin ',
-  0x2211: '\\sum ',
-  0x2212: '-',
+  0x00b1: '\\pm ',
   0x2213: '\\mp ',
-  0x2217: '*',
-  0x2219: '\\cdot ',
-  0x221a: '\\sqrt{}',
-  0x221e: '\\infty ',
-  0x2220: '\\angle ',
-  0x2225: '\\parallel ',
-  0x2227: '\\wedge ',
-  0x2228: '\\vee ',
-  0x2229: '\\cap ',
-  0x222a: '\\cup ',
-  0x222b: '\\int ',
-  0x2248: '\\approx ',
-  0x2260: '\\neq ',
-  0x2261: '\\equiv ',
+  0x2260: '\\ne ',
   0x2264: '\\le ',
   0x2265: '\\ge ',
-  0x2282: '\\subset ',
-  0x2283: '\\supset ',
-  0x2286: '\\subseteq ',
-  0x2287: '\\supseteq ',
-  0x22a5: '\\perp ',
-  0x22c5: '\\cdot ',
+  0x2248: '\\approx ',
+  0x2261: '\\equiv ',
+  0x223c: '\\sim ',
+  0x2245: '\\cong ',
+  0x221e: '\\infty ',
+  0x2192: '\\to ',
   0x2190: '\\leftarrow ',
-  0x2192: '\\rightarrow ',
   0x2194: '\\leftrightarrow ',
-  0x21d0: '\\Leftarrow ',
   0x21d2: '\\Rightarrow ',
+  0x21d0: '\\Leftarrow ',
   0x21d4: '\\Leftrightarrow ',
+  0x2208: '\\in ',
+  0x2209: '\\notin ',
+  0x2282: '\\subset ',
+  0x2286: '\\subseteq ',
+  0x2283: '\\supset ',
+  0x2287: '\\supseteq ',
+  0x222a: '\\cup ',
+  0x2229: '\\cap ',
+  0x2205: '\\varnothing ',
+  0x2200: '\\forall ',
+  0x2203: '\\exists ',
+  0x2202: '\\partial ',
+  0x2207: '\\nabla ',
+  0x2211: '\\sum ',
+  0x220f: '\\prod ',
+  0x222b: '\\int ',
+  0x221a: '\\sqrt ',
+  0x2220: '\\angle ',
+  0x22a5: '\\perp ',
+  0x2225: '\\parallel ',
+  0x22c5: '\\cdot ',
+  0x2219: '\\cdot ',
+  0x00b7: '\\cdot ',
+  0x2026: '\\ldots ',
+  0x22ef: '\\cdots ',
+  0x2032: "'",
+  0x2033: "''",
+  0x00b0: '^{\\circ}',
+  0x212f: 'e',
+  0x2113: '\\ell ',
   0x211d: '\\mathbb{R}',
   0x2115: '\\mathbb{N}',
   0x2124: '\\mathbb{Z}',
   0x211a: '\\mathbb{Q}',
   0x2102: '\\mathbb{C}',
+  0x2135: '\\aleph ',
+  0x27e8: '\\langle ',
+  0x27e9: '\\rangle ',
+  0x230a: '\\lfloor ',
+  0x230b: '\\rfloor ',
+  0x2308: '\\lceil ',
+  0x2309: '\\rceil ',
+  0x21a6: '\\mapsto ',
+  0x2218: '\\circ ',
+  0x2295: '\\oplus ',
+  0x2297: '\\otimes ',
+  0x2216: '\\setminus ',
+  0x2223: '\\mid ',
+  0x00a0: ' ',
+  0x2212: '-',
+  0x2044: '/',
+  0x2062: '',
+  0x2061: '',
+  // Greek uppercase
+  0x0394: '\\Delta ',
+  0x03a9: '\\Omega ',
+  0x03a3: '\\Sigma ',
+  0x03a0: '\\Pi ',
+  0x0393: '\\Gamma ',
+  0x039b: '\\Lambda ',
+  0x03a6: '\\Phi ',
+  0x03a8: '\\Psi ',
+  0x0398: '\\Theta ',
+  0x039e: '\\Xi ',
+  0x03a5: '\\Upsilon ',
   // Greek lowercase
   0x03b1: '\\alpha ',
   0x03b2: '\\beta ',
@@ -236,6 +261,8 @@ const UNICODE_TO_LATEX: Record<number, string> = {
   0x03b6: '\\zeta ',
   0x03b7: '\\eta ',
   0x03b8: '\\theta ',
+  0x03b9: '\\iota ',
+  0x03ba: '\\kappa ',
   0x03bb: '\\lambda ',
   0x03bc: '\\mu ',
   0x03bd: '\\nu ',
@@ -244,100 +271,101 @@ const UNICODE_TO_LATEX: Record<number, string> = {
   0x03c1: '\\rho ',
   0x03c3: '\\sigma ',
   0x03c4: '\\tau ',
+  0x03c5: '\\upsilon ',
   0x03c6: '\\varphi ',
+  0x03c7: '\\chi ',
   0x03c8: '\\psi ',
   0x03c9: '\\omega ',
-  // Greek uppercase
-  0x0393: '\\Gamma ',
-  0x0394: '\\Delta ',
-  0x0398: '\\Theta ',
-  0x039b: '\\Lambda ',
-  0x03a0: '\\Pi ',
-  0x03a3: '\\Sigma ',
-  0x03a6: '\\Phi ',
-  0x03a8: '\\Psi ',
-  0x03a9: '\\Omega ',
-  // Symbol font / private use common MathType codes
-  0xe90b: '\\cdot ',
-  0xf02b: '+',
-  0xf02d: '-',
-  0xf03d: '=',
-  0xf0b1: '\\pm ',
-  0xf0b4: '\\times ',
-  0xf0b7: '\\cdot ',
-  0xf0b8: '\\div ',
-  0xf0b9: '\\neq ',
-  0xf0a3: '\\le ',
-  0xf0b3: '\\ge ',
-  0xf0a5: '\\infty ',
-  0xf0de: '\\Rightarrow ',
-  0xf0db: '\\Leftrightarrow ',
-  0xf0ce: '\\in ',
-  0xf0cf: '\\notin ',
-  0xf0c7: '\\cap ',
-  0xf0c8: '\\cup ',
-  0xf0cc: '\\subset ',
-  0xf0cd: '\\subseteq ',
-  0xf061: '\\alpha ',
-  0xf062: '\\beta ',
-  0xf067: '\\gamma ',
-  0xf064: '\\delta ',
-  0xf065: '\\varepsilon ',
-  0xf071: '\\theta ',
-  0xf06c: '\\lambda ',
-  0xf06d: '\\mu ',
-  0xf070: '\\pi ',
-  0xf072: '\\rho ',
-  0xf073: '\\sigma ',
-  0xf066: '\\varphi ',
-  0xf077: '\\omega ',
-  0xf044: '\\Delta ',
-  0xf057: '\\Omega ',
+  0x03d5: '\\phi ',
+  0x03f5: '\\epsilon ',
+  0x03d1: '\\vartheta ',
 };
 
-function mtCodeToLatex(code: number): string {
-  if (UNICODE_TO_LATEX[code] !== undefined) return UNICODE_TO_LATEX[code];
-  if (code >= 0x20 && code <= 0x7e) {
-    const ch = String.fromCharCode(code);
-    if (ch === '{') return '\\{';
-    if (ch === '}') return '\\}';
-    if (ch === '%') return '\\%';
-    return ch;
+function mtCodeToLatex(cp: number | null): string {
+  if (cp == null) return '';
+  if (UNICODE_TO_LATEX[cp] !== undefined) return UNICODE_TO_LATEX[cp];
+  // Private Use Area (e.g. MathType custom spacing/glyphs)
+  if (cp >= 0xe000 && cp <= 0xf8ff) return ' ';
+  if (cp < 128) {
+    const ch = String.fromCharCode(cp);
+    return '#$%&_{}'.includes(ch) ? '\\' + ch : ch;
   }
-  if (code > 0x7e && code < 0xe000) {
-    return String.fromCharCode(code);
+  try {
+    return String.fromCharCode(cp);
+  } catch {
+    return '';
   }
-  return '';
 }
 
-class MtefReader {
-  private buf: Uint8Array;
-  private pos = 0;
-  private version = 5;
+const EMBELL_MAP: Record<number, [string, boolean]> = {
+  2: ['\\dot', true],
+  3: ['\\ddot', true],
+  4: ['\\dddot', true],
+  5: ['PRIME', false],
+  6: ['PRIME2', false],
+  18: ['PRIME3', false],
+  8: ['\\tilde', true],
+  9: ['\\hat', true],
+  10: ['\\not', false],
+  11: ['\\vec', true],
+  12: ['\\overleftarrow', true],
+  13: ['\\overleftrightarrow', true],
+  16: ['\\bar', true],
+  17: ['\\overline', true],
+  19: ['\\overfrown', true],
+  20: ['\\overparen', true],
+};
 
-  constructor(buf: Uint8Array) {
-    this.buf = buf;
+// MTEF option flags
+const OPT_NUDGE = 0x08;
+const OPT_CHAR_EMBELL = 0x01;
+const OPT_CHAR_FUNC_START = 0x02;
+const OPT_CHAR_ENC_CHAR_8 = 0x04;
+const OPT_CHAR_ENC_CHAR_16 = 0x10;
+const OPT_CHAR_ENC_NO_MTCODE = 0x20;
+const OPT_LINE_NULL = 0x01;
+const OPT_LP_RULER = 0x02;
+const OPT_LINE_LSPACE = 0x04;
+
+// ── MTEF Binary Reader ────────────────────────────────────────────────────────
+
+class ByteReader {
+  d: Uint8Array;
+  i = 0;
+
+  constructor(data: Uint8Array) {
+    this.d = data;
   }
 
-  private eof(): boolean {
-    return this.pos >= this.buf.length;
+  eof(): boolean {
+    return this.i >= this.d.length;
   }
 
-  private u8(): number {
-    return this.pos < this.buf.length ? this.buf[this.pos++] : 0;
+  u8(): number {
+    return this.i < this.d.length ? this.d[this.i++] : 0;
   }
 
-  private u16(): number {
-    if (this.pos + 2 > this.buf.length) {
-      this.pos = this.buf.length;
+  u16(): number {
+    if (this.i + 2 > this.d.length) {
+      this.i = this.d.length;
       return 0;
     }
-    const v = this.buf[this.pos] | (this.buf[this.pos + 1] << 8);
-    this.pos += 2;
+    const v = this.d[this.i] | (this.d[this.i + 1] << 8);
+    this.i += 2;
     return v;
   }
 
-  private skipCString(): string {
+  uint(): number {
+    const b = this.u8();
+    return b < 255 ? b : this.u16();
+  }
+
+  sint(): number {
+    const b = this.u8();
+    return b === 255 ? this.u16() - 32768 : b - 128;
+  }
+
+  cstr(): string {
     let s = '';
     while (!this.eof()) {
       const b = this.u8();
@@ -346,383 +374,495 @@ class MtefReader {
     }
     return s;
   }
+}
+
+interface MtefEmbell {
+  t: 'embell';
+  e: number;
+}
+
+interface MtefChar {
+  t: 'char';
+  cp: number | null;
+  tf: number;
+  func: boolean;
+  emb: MtefEmbell[];
+}
+
+interface MtefLine {
+  t: 'line';
+  objs: MtefObj[];
+}
+
+interface MtefTmpl {
+  t: 'tmpl';
+  sel: number;
+  var: number;
+  objs: MtefObj[];
+}
+
+interface MtefPile {
+  t: 'pile';
+  objs: MtefObj[];
+}
+
+interface MtefMatrix {
+  t: 'matrix';
+  rows: number;
+  cols: number;
+  objs: MtefObj[];
+}
+
+type MtefObj = MtefChar | MtefLine | MtefTmpl | MtefPile | MtefMatrix | MtefEmbell;
+
+// ── MTEF v5 Parser & LaTeX Renderer ───────────────────────────────────────────
+
+class MtefParser {
+  private r: ByteReader;
+
+  constructor(data: Uint8Array) {
+    this.r = new ByteReader(data);
+  }
+
+  parse(): string {
+    const r = this.r;
+    // MTEF v5 header: version, platform, product, prodVer, prodSubver, appKey (cstr), eqnOpts
+    r.u8();
+    r.u8();
+    r.u8();
+    r.u8();
+    r.u8();
+    r.cstr();
+    r.u8();
+    const objs = this.readList();
+    return this.renderSeq(objs);
+  }
 
   private skipNudge(): void {
-    const b1 = this.u8();
-    const b2 = this.u8();
-    if (b1 === 128 && b2 === 128) {
-      this.u16();
-      this.u16();
+    const r = this.r;
+    if (r.u8() === 128) {
+      r.u16();
+      r.u16();
+    } else {
+      r.u8();
     }
   }
 
-  private readSignedInt(): number {
-    const b = this.u8();
-    if (b === 0xff) {
-      return this.u16();
+  private readList(): MtefObj[] {
+    const r = this.r;
+    const list: MtefObj[] = [];
+    while (!r.eof()) {
+      const tag = r.u8();
+      if (tag === 0) break; // END
+      if (tag === 1) list.push(this.readLine());
+      else if (tag === 2) list.push(this.readChar());
+      else if (tag === 3) list.push(this.readTmpl());
+      else if (tag === 4) list.push(this.readPile());
+      else if (tag === 5) list.push(this.readMatrix());
+      else if (tag === 6) list.push(this.readEmbell());
+      else if (tag === 7) this.readRuler();
+      else if (tag === 8) {
+        r.uint();
+        r.u8();
+      } else if (tag === 9) this.readSize();
+      else if (tag >= 10 && tag <= 14) {
+        // FULL, SUB, SUB2, SYM, SUBSYM — no payload
+      } else if (tag === 15) r.uint(); // COLOR
+      else if (tag === 16) this.readColorDef();
+      else if (tag === 17) {
+        r.uint();
+        r.cstr();
+      } else if (tag === 18) this.readEqnPrefs();
+      else if (tag === 19) r.cstr(); // ENCODING_DEF
+      else if (tag >= 100) {
+        // FUTURE record: length-prefixed skip
+        const len = r.uint();
+        r.i += len;
+      }
     }
-    return b - 128;
+    return list;
   }
 
-  private skipRuler(): void {
-    const nStops = this.u8();
+  private readLine(): MtefLine {
+    const r = this.r;
+    const opt = r.u8();
+    if (opt & OPT_NUDGE) this.skipNudge();
+    if (opt & OPT_LINE_LSPACE) r.u16();
+    if (opt & OPT_LP_RULER) {
+      if (r.u8() === 7) this.readRuler();
+    }
+    return opt & OPT_LINE_NULL
+      ? { t: 'line', objs: [] }
+      : { t: 'line', objs: this.readList() };
+  }
+
+  private readChar(): MtefChar {
+    const r = this.r;
+    const opt = r.u8();
+    if (opt & OPT_NUDGE) this.skipNudge();
+    const tf = r.sint();
+    let cp: number | null = null;
+    if (!(opt & OPT_CHAR_ENC_NO_MTCODE)) {
+      cp = r.u16();
+    }
+    if (opt & OPT_CHAR_ENC_CHAR_8) r.u8();
+    if (opt & OPT_CHAR_ENC_CHAR_16) r.u16();
+    let emb: MtefEmbell[] = [];
+    if (opt & OPT_CHAR_EMBELL) {
+      emb = this.readEmbellList();
+    }
+    return { t: 'char', cp, tf, func: Boolean(opt & OPT_CHAR_FUNC_START), emb };
+  }
+
+  private readEmbellList(): MtefEmbell[] {
+    const r = this.r;
+    const list: MtefEmbell[] = [];
+    while (!r.eof()) {
+      const tag = r.u8();
+      if (tag === 0) break;
+      if (tag === 6) list.push(this.readEmbell());
+      else if (tag === 8) {
+        r.uint();
+        r.u8();
+      } else if (!(tag >= 10 && tag <= 14)) {
+        break;
+      }
+    }
+    return list;
+  }
+
+  private readEmbell(): MtefEmbell {
+    const r = this.r;
+    if (r.u8() & OPT_NUDGE) this.skipNudge();
+    return { t: 'embell', e: r.u8() };
+  }
+
+  private readTmpl(): MtefTmpl {
+    const r = this.r;
+    if (r.u8() & OPT_NUDGE) this.skipNudge();
+    const sel = r.u8();
+    let variation = r.u8();
+    if (variation & 0x80) {
+      variation = (variation & 0x7f) | (r.u8() << 8);
+    }
+    r.u8(); // template-specific options
+    return { t: 'tmpl', sel, var: variation, objs: this.readList() };
+  }
+
+  private readPile(): MtefPile {
+    const r = this.r;
+    const opt = r.u8();
+    if (opt & OPT_NUDGE) this.skipNudge();
+    r.u8(); // halign
+    r.u8(); // valign
+    if (opt & OPT_LP_RULER) {
+      if (r.u8() === 7) this.readRuler();
+    }
+    return { t: 'pile', objs: this.readList() };
+  }
+
+  private readMatrix(): MtefMatrix {
+    const r = this.r;
+    if (r.u8() & OPT_NUDGE) this.skipNudge();
+    r.u8(); // valign
+    r.u8(); // h_just
+    r.u8(); // v_just
+    const rows = r.u8();
+    const cols = r.u8();
+    r.i += (2 * (rows + 1) + 7) >> 3;
+    r.i += (2 * (cols + 1) + 7) >> 3;
+    return { t: 'matrix', rows, cols, objs: this.readList() };
+  }
+
+  private readRuler(): void {
+    const r = this.r;
+    const nStops = r.u8();
     for (let i = 0; i < nStops; i++) {
-      this.u8();
-      this.u16();
+      r.u8();
+      r.u16();
     }
   }
 
-  private skipDimensionArray(): void {
-    // MTEF EQN_PREFS encodes sizes/spacings/styles as nibble-packed arrays
-    const nSizes = this.u8();
-    this.skipNibbles(nSizes);
-    const nSpaces = this.u8();
-    this.skipNibbles(nSpaces);
-    const nStyles = this.u8();
+  private readSize(): void {
+    const r = this.r;
+    const b = r.u8();
+    if (b === 101) r.u16();
+    else if (b === 100) {
+      r.u8();
+      r.u16();
+    } else {
+      r.u8();
+    }
+  }
+
+  private readColorDef(): void {
+    const r = this.r;
+    const opt = r.u8();
+    const nVals = opt & 1 ? 4 : 3;
+    for (let i = 0; i < nVals; i++) r.u16();
+    if (opt & 4) r.cstr();
+  }
+
+  private readEqnPrefs(): void {
+    const r = this.r;
+    r.u8(); // options
+    this.readDimArray(); // sizes
+    this.readDimArray(); // spaces
+    const nStyles = r.u8();
     for (let i = 0; i < nStyles; i++) {
-      const c = this.u8();
-      if (c !== 0) this.u8();
+      if (r.uint() !== 0) r.u8();
     }
   }
 
-  private skipNibbles(count: number): void {
-    let remaining = count;
+  private readDimArray(): void {
+    const r = this.r;
+    const count = r.u8();
     let high = true;
-    let cur = 0;
-    while (remaining > 0 && !this.eof()) {
-      let nib: number;
+    let done = 0;
+    while (done < count && !r.eof()) {
+      const byte = r.d[r.i];
+      const nib = high ? byte >> 4 : byte & 0x0f;
       if (high) {
-        cur = this.u8();
-        nib = (cur >> 4) & 0x0f;
         high = false;
       } else {
-        nib = cur & 0x0f;
         high = true;
+        r.i += 1;
       }
-      if (nib === 0x0f) {
-        remaining--;
-      }
+      if (nib === 0x0f) done += 1;
     }
+    if (!high) r.i += 1;
   }
 
-  public decode(): string {
-    if (this.buf.length < 32) return '';
+  // ── AST -> LaTeX ──────────────────────────────────────────────────────────
 
-    // Equation Native header starts with cbHdr (uint16 LE, typically 28)
-    const cbHdr = this.buf[0] | (this.buf[1] << 8);
-    if (cbHdr >= 20 && cbHdr <= 64 && cbHdr < this.buf.length) {
-      this.pos = cbHdr;
-    } else {
-      // Fallback: scan for MTEF v5 header signature (0x05, platform 0|1, product 0|1)
-      this.pos = 0;
-    }
-
-    this.version = this.u8();
-    if (this.version !== 5 && this.version !== 3) {
-      return '';
-    }
-    this.u8(); // platform
-    this.u8(); // product
-    this.u8(); // product version
-    this.u8(); // product subversion
-
-    if (this.version === 5) {
-      this.skipCString(); // application key e.g. "DSMT7"
-      this.u8(); // equation options (inline/display)
-    }
-
-    const result = this.readObjectList().trim();
-    return result.replace(/\s+/g, ' ').replace(/\s+([,.;:)])/g, '$1').trim();
-  }
-
-  private readObjectList(): string {
-    let out = '';
-    let guard = 0;
-    while (!this.eof() && guard++ < 5000) {
-      const rawType = this.u8();
-      if (rawType === REC_END) break;
-
-      const recType = this.version === 5 ? rawType & 0x7f : rawType & 0x0f;
-      const isFuture = this.version === 5 && rawType >= 100;
-      if (isFuture) break;
-
-      const opt = this.version === 5 ? this.u8() : (rawType >> 4) & 0x0f;
-
-      switch (recType) {
-        case REC_LINE: {
-          if (opt & OPT_NUDGE) this.skipNudge();
-          if (opt & OPT_LINE_LSPACE) this.u16();
-          if (opt & OPT_LP_RULER) this.skipRuler();
-          if (!(opt & OPT_LINE_NULL)) {
-            out += this.readObjectList();
-          }
-          break;
-        }
-        case REC_CHAR: {
-          if (opt & OPT_NUDGE) this.skipNudge();
-          const typeface = this.readSignedInt();
-          let mtCode = 0;
-          if (this.version === 5) {
-            if (!(opt & OPT_CHAR_ENC_NO_MTCODE)) {
-              mtCode = this.u16();
-            }
-            if (opt & OPT_CHAR_ENC_CHAR_8) {
-              const ch8 = this.u8();
-              if (!mtCode) mtCode = ch8;
-            }
-            if (opt & OPT_CHAR_ENC_CHAR_16) {
-              const ch16 = this.u16();
-              if (!mtCode) mtCode = ch16;
-            }
-          } else {
-            mtCode = this.u16();
-          }
-
-          let chLatex = mtCodeToLatex(mtCode);
-          // Apply embellishment if present (e.g., prime, bar, hat, vec)
-          if (opt & OPT_CHAR_EMBELL) {
-            const emb = this.readEmbellList();
-            if (emb && chLatex) {
-              if (emb === "'") chLatex = `${chLatex}'`;
-              else if (emb === "''") chLatex = `${chLatex}''`;
-              else chLatex = `${emb}{${chLatex}}`;
-            }
-          }
-          void typeface;
-          if (opt & OPT_CHAR_FUNC_START && chLatex) {
-            out += chLatex;
-          } else {
-            out += chLatex;
-          }
-          break;
-        }
-        case REC_TMPL: {
-          if (opt & OPT_NUDGE) this.skipNudge();
-          const selector = this.u8();
-          let variation = this.u8();
-          if (variation & 0x80) {
-            variation = (variation & 0x7f) | (this.u8() << 8);
-          }
-          this.u8(); // template-specific options
-          const slots = this.readTemplateSlots();
-          out += this.formatTemplate(selector, variation, slots);
-          break;
-        }
-        case REC_PILE: {
-          if (opt & OPT_NUDGE) this.skipNudge();
-          this.u8(); // halign
-          this.u8(); // valign
-          if (opt & OPT_LP_RULER) this.skipRuler();
-          const lines = this.readTemplateSlots();
-          if (lines.length > 1) {
-            out += `\\begin{cases} ${lines.join(' \\\\ ')} \\end{cases}`;
-          } else if (lines.length === 1) {
-            out += lines[0];
-          }
-          break;
-        }
-        case REC_MATRIX: {
-          if (opt & OPT_NUDGE) this.skipNudge();
-          this.u8(); // valign
-          this.u8(); // h_just
-          this.u8(); // v_just
-          const rows = this.u8();
-          const cols = this.u8();
-          // Skip row & col partition bytes (2 bits each)
-          const skipPartBytes = (n: number) => Math.ceil((n + 1) / 4);
-          for (let i = 0; i < skipPartBytes(rows) + skipPartBytes(cols); i++) this.u8();
-          const cells = this.readTemplateSlots();
-          const rowStrs: string[] = [];
-          for (let r = 0; r < rows; r++) {
-            rowStrs.push(cells.slice(r * cols, (r + 1) * cols).join(' & '));
-          }
-          out += `\\begin{matrix} ${rowStrs.join(' \\\\ ')} \\end{matrix}`;
-          break;
-        }
-        case REC_RULER:
-          this.skipRuler();
-          break;
-        case REC_FONT_STYLE_DEF:
-          this.readSignedInt();
-          this.u8();
-          break;
-        case REC_SIZE: {
-          const b = this.u8();
-          if (b === 100) {
-            this.u8();
-            this.u16();
-          } else if (b === 101) {
-            this.u16();
-          } else {
-            this.u8();
-          }
-          break;
-        }
-        case REC_FULL:
-        case REC_SUB:
-        case REC_SUB2:
-        case REC_SYM:
-        case REC_SUBSYM:
-          break;
-        case REC_COLOR:
-          this.readSignedInt();
-          break;
-        case REC_COLOR_DEF: {
-          const cOpt = opt;
-          const nVals = cOpt & 0x01 ? 4 : 3; // CMYK vs RGB
-          for (let i = 0; i < nVals; i++) this.u16();
-          if (cOpt & 0x04) this.skipCString();
-          break;
-        }
-        case REC_FONT_DEF:
-          this.readSignedInt();
-          this.skipCString();
-          break;
-        case REC_EQN_PREFS:
-          this.u8(); // options
-          this.skipDimensionArray();
-          break;
-        case REC_ENCODING_DEF:
-          this.skipCString();
-          break;
-        default:
-          break;
-      }
-    }
-    return out;
-  }
-
-  private readEmbellList(): string {
-    let emb = '';
-    let guard = 0;
-    while (!this.eof() && guard++ < 20) {
-      const recType = this.u8();
-      if (recType === REC_END) break;
-      const opt = this.version === 5 ? this.u8() : (recType >> 4) & 0x0f;
-      if (opt & OPT_NUDGE) this.skipNudge();
-      const embType = this.u8();
-      if (embType === 2) emb = '\\dot';
-      else if (embType === 3) emb = '\\ddot';
-      else if (embType === 8) emb = "'";
-      else if (embType === 9) emb = "''";
-      else if (embType === 11) emb = '\\tilde';
-      else if (embType === 12) emb = '\\hat';
-      else if (embType === 17) emb = '\\overline';
-      else if (embType === 21 || embType === 22) emb = '\\vec';
-    }
-    return emb;
-  }
-
-  private readTemplateSlots(): string[] {
-    const slots: string[] = [];
-    let guard = 0;
-    while (!this.eof() && guard++ < 64) {
-      const next = this.buf[this.pos];
-      if (next === REC_END) {
-        this.pos++;
-        break;
-      }
-      const recType = this.version === 5 ? next & 0x7f : next & 0x0f;
-      if (recType === REC_LINE) {
-        this.pos++;
-        const opt = this.version === 5 ? this.u8() : (next >> 4) & 0x0f;
-        if (opt & OPT_NUDGE) this.skipNudge();
-        if (opt & OPT_LINE_LSPACE) this.u16();
-        if (opt & OPT_LP_RULER) this.skipRuler();
-        slots.push(opt & OPT_LINE_NULL ? '' : this.readObjectList());
-      } else if (recType === REC_PILE) {
-        this.pos++;
-        const opt = this.version === 5 ? this.u8() : (next >> 4) & 0x0f;
-        if (opt & OPT_NUDGE) this.skipNudge();
-        this.u8();
-        this.u8();
-        if (opt & OPT_LP_RULER) this.skipRuler();
-        const subLines = this.readTemplateSlots();
-        slots.push(subLines.length > 1 ? `\\begin{cases} ${subLines.join(' \\\\ ')} \\end{cases}` : (subLines[0] || ''));
+  private renderSeq(objs: MtefObj[]): string {
+    const out: string[] = [];
+    for (let i = 0; i < objs.length; i++) {
+      const obj = objs[i];
+      if (obj.t === 'tmpl' && (obj.sel === 27 || obj.sel === 28 || obj.sel === 29)) {
+        const base = out.length ? out.pop()! : '';
+        out.push(this.renderScript(base, obj));
       } else {
-        // Consume any trailing non-slot record (e.g. SYM/CHAR fence characters in template)
-        this.readObjectList();
-        break;
+        out.push(this.renderObj(obj));
       }
     }
-    return slots;
+    return out.join('');
   }
 
-  private formatTemplate(selector: number, variation: number, slots: string[]): string {
-    const s0 = (slots[0] || '').trim();
-    const s1 = (slots[1] || '').trim();
-    const s2 = (slots[2] || '').trim();
-
-    switch (selector) {
-      case 0: // tmANGLE
-        return `\\left\\langle ${s0} \\right\\rangle`;
-      case 1: // tmPAREN
-        return `\\left( ${s0} \\right)`;
-      case 2: // tmBRACE
-        if (variation === 1) return `\\left\\{ ${s0} \\right.`;
-        if (variation === 2) return `\\left. ${s0} \\right\\}`;
-        return `\\left\\{ ${s0} \\right\\}`;
-      case 3: // tmBRACK
-        return `\\left[ ${s0} \\right]`;
-      case 4: // tmBAR
-        return `\\left| ${s0} \\right|`;
-      case 5: // tmDBAR
-        return `\\left\\| ${s0} \\right\\|`;
-      case 6: // tmFLOOR
-        return `\\lfloor ${s0} \\rfloor`;
-      case 7: // tmCEILING
-        return `\\lceil ${s0} \\rceil`;
-      case 10: // tmROOT
-        return s1 ? `\\sqrt[${s1}]{${s0}}` : `\\sqrt{${s0}}`;
-      case 11: // tmFRACT
-        return `\\frac{${s0}}{${s1}}`;
-      case 12: // tmUBAR
-        return `\\underline{${s0}}`;
-      case 13: // tmOBAR
-        return `\\overline{${s0}}`;
-      case 14: // tmARROW
-        return `\\xrightarrow{${s0}}`;
-      case 15: // tmINTEG
-        return `\\int${s1 ? `_{${s1}}` : ''}${s2 ? `^{${s2}}` : ''} ${s0}`;
-      case 16: // tmSUM
-        return `\\sum${s1 ? `_{${s1}}` : ''}${s2 ? `^{${s2}}` : ''} ${s0}`;
-      case 17: // tmPROD
-        return `\\prod${s1 ? `_{${s1}}` : ''}${s2 ? `^{${s2}}` : ''} ${s0}`;
-      case 19: // tmUNION
-        return `\\bigcup${s1 ? `_{${s1}}` : ''}${s2 ? `^{${s2}}` : ''} ${s0}`;
-      case 20: // tmINTER
-        return `\\bigcap${s1 ? `_{${s1}}` : ''}${s2 ? `^{${s2}}` : ''} ${s0}`;
-      case 23: // tmLIM
-        return `\\lim_{${s1 || s0}} ${s1 ? s0 : ''}`;
-      case 27: // tmSUB
-        return `_{${s0}}`;
-      case 28: // tmSUP
-        return `^{${s1 || s0}}`;
-      case 29: // tmSUBSUP
-        return `_{${s0}}^{${s1}}`;
-      case 31: // tmVEC
-        return `\\overrightarrow{${s0}}`;
-      case 32: // tmHAT
-        return `\\widehat{${s0}}`;
-      case 33: // tmARC
-        return `\\stackrel{\\frown}{${s0}}`;
+  private renderObj(obj: MtefObj): string {
+    switch (obj.t) {
+      case 'char':
+        return this.renderChar(obj);
+      case 'line':
+        return this.renderSeq(obj.objs);
+      case 'pile': {
+        const rows = obj.objs
+          .filter((o): o is MtefLine => o.t === 'line')
+          .map(o => this.renderSeq(o.objs));
+        return rows.length > 1
+          ? `\\begin{array}{l}${rows.join(' \\\\ ')}\\end{array}`
+          : rows.join('');
+      }
+      case 'matrix':
+        return this.renderMatrix(obj);
+      case 'tmpl':
+        return this.renderTmpl(obj);
       default:
-        return slots.filter(Boolean).join(' ');
+        return '';
     }
   }
+
+  private renderChar(ch: MtefChar): string {
+    let base = mtCodeToLatex(ch.cp);
+    let primes = '';
+    for (const em of ch.emb || []) {
+      const spec = EMBELL_MAP[em.e];
+      if (!spec) continue;
+      const [cmd, wrap] = spec;
+      if (cmd === 'PRIME') primes += "'";
+      else if (cmd === 'PRIME2') primes += "''";
+      else if (cmd === 'PRIME3') primes += "'''";
+      else if (cmd === '\\not') base = '\\not' + base;
+      else if (wrap) base = `${cmd}{${base.trim()}}`;
+    }
+    return base + primes;
+  }
+
+  private renderScript(baseRaw: string, tmpl: MtefTmpl): string {
+    const lines = tmpl.objs
+      .filter((o): o is MtefLine => o.t === 'line')
+      .map(o => this.renderSeq(o.objs));
+    let base = (baseRaw || '').trim();
+    if (!base) base = '{}';
+    const wrappedBase = base.length === 1 || base.startsWith('\\') ? base : `{${base}}`;
+    const sub = lines.length > 0 ? lines[0] : '';
+    const sup = lines.length > 1 ? lines[1] : lines.length ? lines[0] : '';
+
+    if (tmpl.sel === 27) return `${wrappedBase}_{${sub}}`;
+    if (tmpl.sel === 28) {
+      if (sup === "'" || sup === "''" || sup === "'''") return `${base}${sup}`;
+      return `${wrappedBase}^{${sup}}`;
+    }
+    if (tmpl.sel === 29) return `${wrappedBase}_{${sub}}^{${sup}}`;
+    return base;
+  }
+
+  private renderMatrix(m: MtefMatrix): string {
+    const cells = m.objs
+      .filter((o): o is MtefLine => o.t === 'line')
+      .map(o => this.renderSeq(o.objs));
+    const rows: string[] = [];
+    for (let r = 0; r < m.rows; r++) {
+      rows.push(cells.slice(r * m.cols, (r + 1) * m.cols).join(' & '));
+    }
+    return `\\begin{matrix}${rows.join(' \\\\ ')}\\end{matrix}`;
+  }
+
+  private renderTmpl(tmpl: MtefTmpl): string {
+    const sel = tmpl.sel;
+    const v = tmpl.var;
+    const lines = tmpl.objs.filter((o): o is MtefLine => o.t === 'line');
+    const slot = (idx: number) => (idx < lines.length ? this.renderSeq(lines[idx].objs) : '');
+
+    // tmFRACT (11)
+    if (sel === 11) {
+      const num = slot(0);
+      const den = slot(1);
+      return v & 2 ? `{${num}}/{${den}}` : `\\frac{${num}}{${den}}`;
+    }
+
+    // tmROOT (10)
+    if (sel === 10) {
+      if (v === 1) return `\\sqrt[${slot(0)}]{${slot(1)}}`;
+      const rad = (lines.length > 1 ? slot(1) : slot(0)) || slot(0);
+      return `\\sqrt{${rad}}`;
+    }
+
+    // Fences (0..9)
+    if (sel >= 0 && sel <= 9) {
+      const fenceMap: Record<number, [string, string]> = {
+        0: ['\\langle', '\\rangle'],
+        1: ['(', ')'],
+        2: ['\\{', '\\}'],
+        3: ['[', ']'],
+        4: ['|', '|'],
+        5: ['\\|', '\\|'],
+        6: ['\\lfloor', '\\rfloor'],
+        7: ['\\lceil', '\\rceil'],
+        8: ['[', ']'],
+        9: ['(', ')'],
+      };
+      const [leftCh, rightCh] = fenceMap[sel] || ['(', ')'];
+      let hasLeft = true;
+      let hasRight = true;
+      if (sel <= 8) {
+        hasLeft = Boolean(v & 1);
+        hasRight = Boolean(v & 2);
+      }
+
+      const bodyObjs = tmpl.objs.filter(
+        o => o.t === 'line' || o.t === 'pile' || o.t === 'matrix' || o.t === 'tmpl'
+      );
+      let body: string;
+      if (bodyObjs.length === 1 && bodyObjs[0].t === 'pile') {
+        const pileRows = bodyObjs[0].objs
+          .filter((o): o is MtefLine => o.t === 'line')
+          .map(o => this.renderSeq(o.objs));
+        if (pileRows.length > 1 && hasLeft && !hasRight) {
+          return sel === 2
+            ? `\\begin{cases}${pileRows.join(' \\\\ ')}\\end{cases}`
+            : `\\left${leftCh}\\begin{array}{l}${pileRows.join(' \\\\ ')}\\end{array}\\right.`;
+        }
+        body =
+          pileRows.length > 1
+            ? `\\begin{array}{l}${pileRows.join(' \\\\ ')}\\end{array}`
+            : pileRows[0] || '';
+      } else {
+        body = bodyObjs.map(o => this.renderObj(o)).join('');
+      }
+      return `\\left${hasLeft ? leftCh : '.'}${body}\\right${hasRight ? rightCh : '.'}`;
+    }
+
+    // tmUBAR / tmOBAR
+    if (sel === 12) return `\\underline{${slot(0)}}`;
+    if (sel === 13) return `\\overline{${slot(0)}}`;
+
+    // tmINTEG (15)
+    if (sel === 15) {
+      const integrand = slot(0);
+      const upper = slot(1);
+      const lower = slot(2);
+      let count = 1;
+      if (v & 2) count = 2;
+      if ((v & 3) === 3) count = 3;
+      let op = count === 2 ? '\\iint' : count === 3 ? '\\iiint' : '\\int';
+      if (v & 4 || v & 8 || v & 12) op = '\\oint';
+      const subPart = lower ? `_{${lower}}` : '';
+      const supPart = upper ? `^{${upper}}` : '';
+      return `${op}${subPart}${supPart} ${integrand}`;
+    }
+
+    // Big operators (16..22)
+    if (sel >= 16 && sel <= 22) {
+      const opMap: Record<number, string> = {
+        16: '\\sum',
+        17: '\\prod',
+        18: '\\coprod',
+        19: '\\bigcup',
+        20: '\\bigcap',
+        21: '\\int',
+        22: '\\sum',
+      };
+      const integrand = slot(0);
+      const upper = slot(1);
+      const lower = slot(2);
+      const op = opMap[sel] || '\\sum';
+      return `${op}${lower ? `_{${lower}}` : ''}${upper ? `^{${upper}}` : ''} ${integrand}`;
+    }
+
+    // tmLIM (23)
+    if (sel === 23) return `${slot(0)}_{${slot(1)}}`;
+    // Braces (24, 25)
+    if (sel === 24) return `\\overbrace{${slot(0)}}`;
+    if (sel === 25) return `\\underbrace{${slot(0)}}`;
+    // Accents / vectors (31..35)
+    if (sel === 31) return `\\vec{${slot(0)}}`;
+    if (sel === 32) return `\\tilde{${slot(0)}}`;
+    if (sel === 33) return `\\hat{${slot(0)}}`;
+    if (sel === 34) return `\\overparen{${slot(0)}}`;
+    if (sel === 35) return slot(0);
+
+    let fallback = '';
+    for (let i = 0; i < lines.length; i++) fallback += slot(i);
+    return fallback;
+  }
+}
+
+function cleanMtefLatex(latex: string): string {
+  return latex
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([_^])\s*/g, '$1')
+    .replace(/\s+'/g, "'")
+    .trim();
 }
 
 /**
  * Converts a MathType OLE `.bin` binary buffer into a LaTeX string (without surrounding `$`).
  */
-export function convertMathTypeOleToLatex(oleBuffer: ArrayBuffer): string | null {
+export function convertMathTypeOleToLatex(oleBuffer: ArrayBuffer | Uint8Array): string | null {
   try {
-    const nativeStream = extractEquationNativeStream(oleBuffer);
-    if (!nativeStream || nativeStream.length < 16) return null;
-    const reader = new MtefReader(nativeStream);
-    const latex = reader.decode();
+    const nativeStream = extractEquationNativeStream(oleBuffer, 'Equation Native');
+    if (!nativeStream || nativeStream.length <= 28) return null;
+
+    // Equation Native header starts with cbHdr (uint16 LE, typically 28)
+    const cbHdr = nativeStream[0] | (nativeStream[1] << 8);
+    const offset = cbHdr >= 20 && cbHdr <= 64 && cbHdr < nativeStream.length ? cbHdr : 28;
+
+    const parser = new MtefParser(nativeStream.subarray(offset));
+    const latex = cleanMtefLatex(parser.parse());
     return latex ? latex : null;
-  } catch {
+  } catch (err) {
+    console.warn('[mathtype-mtef] MTEF parse failed:', err);
     return null;
   }
 }

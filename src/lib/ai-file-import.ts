@@ -383,7 +383,6 @@ async function uploadSingleBlob(
       const cFd = new FormData();
       cFd.append('file', fileObj);
       cFd.append('upload_preset', cloudinary.uploadPreset.trim());
-      cFd.append('folder', 'lop12-exams');
       const cRes = await fetch(
         `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudinary.cloudName.trim())}/image/upload`,
         { method: 'POST', body: cFd }
@@ -446,7 +445,7 @@ export async function uploadPendingImagesAndSerialize(
       }
     }
 
-    // 2. Upload any additional inline DOCX images inside question/options/explanation
+    // 2. Upload any inline DOCX images inside question/options/explanation -> <img src="..." />
     for (const imgObj of inlineImages) {
       if (!imgObj?.token || !imgObj?.blob) continue;
       const fieldsToCheck = ['question', 'content', 'option_a', 'option_b', 'option_c', 'option_d', 'explanation'];
@@ -461,11 +460,12 @@ export async function uploadPendingImagesAndSerialize(
           uploadedByToken.set(imgObj.token, url);
         }
       }
-      if (url) {
-        for (const f of fieldsToCheck) {
-          if (typeof copy[f] === 'string' && copy[f].includes(imgObj.token)) {
-            copy[f] = copy[f].replaceAll(imgObj.token, `\n![Hình minh họa](${url})\n`).trim();
-          }
+      const numMatch = imgObj.token.match(/(\d+)/);
+      const imgNum = numMatch ? numMatch[1] : '1';
+      const replacement = url ? `<img src="${url}" alt="Hinh ${imgNum}" />` : '[Ảnh lỗi upload]';
+      for (const f of fieldsToCheck) {
+        if (typeof copy[f] === 'string' && copy[f].includes(imgObj.token)) {
+          copy[f] = copy[f].replaceAll(imgObj.token, replacement).trim();
         }
       }
     }

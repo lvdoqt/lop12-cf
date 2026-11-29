@@ -4,15 +4,18 @@ compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "dist"
 
 # Non-secret environment variables (public vars safe to commit)
-# Secret keys (SUPABASE_SERVICE_ROLE_KEY, GEMINI_API_KEY) must be set
-# via Cloudflare Dashboard: Pages → lop12 → Settings → Environment variables
+# Secret keys (SUPABASE_SERVICE_ROLE_KEY, GEMINI_API_KEY, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET)
+# must be set via Cloudflare Dashboard: Workers & Pages → lop12-cf → Settings → Variables and Secrets
+# (or via `npx wrangler secret put <KEY>`).
 [vars]
 PUBLIC_ADSENSE_CLIENT_ID = "ca-pub-4789233598401236"
 PUBLIC_SUPABASE_URL = "https://dwezesrukmwygqnmefbz.supabase.co"
 PUBLIC_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR3ZXplc3J1a213eWdxbm1lZmJ6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAxMzA0NjIsImV4cCI6MjA5NTcwNjQ2Mn0.LCojdG6LGAQDHw9ewbXFiJOFIvrFYNPZLr4KRNmystw"
+CLOUDINARY_CLOUD_NAME = "dp8hyy2nh"
+CLOUDINARY_UPLOAD_PRESET = "TDupsave"
 
-# Note: SUPABASE_SERVICE_ROLE_KEY and GEMINI_API_KEY should be added
-# as "Secrets" in the Cloudflare Pages dashboard (NOT here, to avoid
+# Note: SUPABASE_SERVICE_ROLE_KEY, GEMINI_API_KEY, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET
+# should be added as "Secrets" in the Cloudflare Dashboard (NOT here, to avoid
 # committing sensitive keys to GitHub).
 
 # Padlet KV namespace — optional (boards use Supabase by default).

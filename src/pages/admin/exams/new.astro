@@ -1962,6 +1962,7 @@ const PICK_TYPE_ITEMS = [
       const copy: Record<string, any> = { ...q };
       delete copy._pendingBlob;
       delete copy._previewUrl;
+      delete copy._inlineImages;
       delete copy.image_region;
       return copy;
     });
@@ -1973,19 +1974,45 @@ const PICK_TYPE_ITEMS = [
     updateReadyQuestionsIndicator();
   }
 
+  function renderRichPreviewHtml(raw: string): string {
+    // Preserve safe inline <img src="..." /> and <table> tags from DOCX conversion while escaping all other HTML
+    const placeholders: string[] = [];
+    let safe = String(raw || '').replace(/<img\s+[^>]*src="([^"]+)"[^>]*\/?>/gi, (_m, src) => {
+      const idx = placeholders.length;
+      placeholders.push(`<img src="${escapeHtml(src)}" alt="Hình minh họa" class="max-h-40 my-1.5 rounded-lg object-contain bg-white p-1 border border-slate-200 inline-block" />`);
+      return `@@SAFE_HTML_${idx}@@`;
+    });
+    safe = safe.replace(/<table[\s\S]*?<\/table>/gi, (tbl) => {
+      const idx = placeholders.length;
+      placeholders.push(`<div class="overflow-x-auto my-2 text-[11px]">${tbl}</div>`);
+      return `@@SAFE_HTML_${idx}@@`;
+    });
+    let escaped = escapeHtml(safe);
+    placeholders.forEach((html, idx) => {
+      escaped = escaped.replace(`@@SAFE_HTML_${idx}@@`, html);
+    });
+    return escaped;
+  }
+
+  function hasAnyImage(q: ImportedExamQuestion): boolean {
+    if (q._previewUrl || q.image_url) return true;
+    const combined = `${q.question || ''} ${q.content || ''} ${q.option_a || ''} ${q.option_b || ''} ${q.option_c || ''} ${q.option_d || ''} ${q.explanation || ''}`;
+    return /<img\s+[^>]*src=/i.test(combined) || /\[\[DOCX_IMG_\d+\]\]/.test(combined);
+  }
+
   function renderFileSplitQuestionsList() {
     if (!fileQuestionsList || !fileSummaryTitle) return;
 
     const missingCount = importedQuestionsState.filter(isQuestionMissingAnswer).length;
-    const figCount = importedQuestionsState.filter(q => Boolean(q._previewUrl || q.image_url)).length;
+    const figCount = importedQuestionsState.filter(hasAnyImage).length;
 
-    fileSummaryTitle.textContent = `✅ Đã nhận diện ${importedQuestionsState.length} mục câu hỏi · ${figCount} hình vẽ · ${missingCount} thiếu đáp án`;
+    fileSummaryTitle.textContent = `✅ Đã nhận diện ${importedQuestionsState.length} mục câu hỏi · ${figCount} câu có hình · ${missingCount} thiếu đáp án`;
 
     const visibleItems = importedQuestionsState
       .map((q, idx) => ({ q, idx }))
       .filter(({ q }) => {
         if (currentFileFilter === 'missing') return isQuestionMissingAnswer(q);
-        if (currentFileFilter === 'figure') return Boolean(q._previewUrl || q.image_url);
+        if (currentFileFilter === 'figure') return hasAnyImage(q);
         return true;
       });
 
@@ -2015,7 +2042,7 @@ const PICK_TYPE_ITEMS = [
             : '';
 
         const optsBlock = opts.length > 0
-          ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">${opts.map((opt, oi) => `<div class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300"><strong>${alphabet[oi]}.</strong> ${escapeHtml(opt || '')}</div>`).join('')}</div>`
+          ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">${opts.map((opt, oi) => `<div class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300"><strong>${alphabet[oi]}.</strong> ${renderRichPreviewHtml(opt || '')}</div>`).join('')}</div>`
           : '';
 
         const subsBlock = (qType === 'read' || qType === 'read_cloze') && Array.isArray(q.metadata?.questions)
@@ -2036,7 +2063,7 @@ const PICK_TYPE_ITEMS = [
               </div>
             ` : ''}
           </div>
-          <div class="text-xs text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">${escapeHtml(q.question || q.content || '')}</div>
+          <div class="text-xs text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">${renderRichPreviewHtml(q.question || q.content || '')}</div>
           ${imgBlock}
           ${optsBlock}
           ${subsBlock}
@@ -2168,10 +2195,11 @@ const PICK_TYPE_ITEMS = [
         updateReadyQuestionsIndicator();
 
         if (fileProgressBar) fileProgressBar.style.width = '100%';
-        const mtNote = docxRes.decodedMathTypeCount > 0 ? ` · Giải mã ${docxRes.decodedMathTypeCount} công thức MathType → LaTeX` : '';
-        const imgNote = docxRes.images.length > 0 ? ` · Đã upload ${docxRes.images.length} ảnh` : '';
+        const mtNote = docxRes.decodedMathTypeCount > 0 ? ` · ${docxRes.decodedMathTypeCount} MathType → LaTeX` : '';
+        const ommlNote = docxRes.ommlCount > 0 ? ` · ${docxRes.ommlCount} Word Equation → LaTeX` : '';
+        const imgNote = docxRes.images.length > 0 ? ` · ${docxRes.images.length} ảnh` : '';
         if (fileStatusText) {
-          fileStatusText.textContent = `✅ Chuyển Word → JSON hoàn tất (${docxRes.questions.length} câu${mtNote}${imgNote})! Kiểm tra bên dưới rồi bấm "Tạo đề thi".`;
+          fileStatusText.textContent = `✅ Chuyển Word → JSON hoàn tất (${docxRes.questions.length} câu${mtNote}${ommlNote}${imgNote})! Kiểm tra bên dưới hoặc mở Tab JSON rồi bấm "Tạo đề thi".`;
         }
       } catch (err: any) {
         if (fileStatusText) fileStatusText.textContent = `❌ Lỗi đọc file Word: ${err?.message}`;
