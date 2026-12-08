@@ -26,12 +26,12 @@ const MCQ_TYPES = ['mcq', 'single_choice', 'multiple_choice', 'true_false'];
 
 const SECTION_COLORS = {
   mcq: {
-    bg: 'from-green-400 to-green-500',
-    light: 'bg-green-50 dark:bg-green-950/20',
-    border: 'border-green-200 dark:border-green-900/40',
-    text: 'text-green-700 dark:text-green-300',
-    badge: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
-    nav: 'bg-green-500',
+    bg: 'from-emerald-700 to-teal-700',
+    light: 'bg-emerald-50/70 dark:bg-emerald-950/20',
+    border: 'border-emerald-200/80 dark:border-emerald-900/40',
+    text: 'text-emerald-800 dark:text-emerald-300',
+    badge: 'bg-emerald-100/80 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
+    nav: 'bg-emerald-600',
     label: 'Câu trắc nghiệm chọn 1 phương án',
     icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',
   },

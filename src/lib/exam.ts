@@ -40,7 +40,7 @@ export const EXAM_PROGRAM_META: Record<ExamProgram, ExamProgramMeta> = {
     key: '15m',
     dbType: '15m',
     label: 'Đánh giá thường xuyên (15 phút)',
-    shortLabel: 'ĐĐGtx 15p',
+    shortLabel: 'ĐGTX',
     icon: '⏱️',
     badgeClass: 'bg-sky-50 text-sky-700 border-sky-200/70 dark:bg-sky-950/30 dark:text-sky-300 dark:border-sky-800/50',
     defaultMaxScore: 10,

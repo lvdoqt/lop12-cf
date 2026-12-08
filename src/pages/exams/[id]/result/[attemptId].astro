@@ -395,6 +395,56 @@ if (themeScore < 5.0) {
     desc: "Cậu làm tốt lắm. Chỉ cần ôn luyện thêm một chút để đạt điểm tối đa nha.",
   };
 }
+
+// 4. Certificate display helpers
+const formatViScore = (val: number) => String(Math.round(val * 100) / 100).replace('.', ',');
+const certStudentName = attempt.student_name || user?.fullname || 'Thí sinh';
+const certGroupLabels: Record<string, string> = {
+  mcq: 'Điểm nhóm trắc nghiệm đơn chọn',
+  multiple_choice: 'Điểm nhóm chọn nhiều đáp án',
+  msq: 'Điểm nhóm đúng/sai',
+  sa: 'Điểm nhóm trả lời ngắn',
+  true_false: 'Điểm nhóm đúng/sai đơn',
+  tl: 'Điểm nhóm tự luận',
+  read: 'Điểm nhóm đọc hiểu',
+  read_cloze: 'Điểm nhóm điền khuyết',
+  list: 'Điểm nhóm kỹ năng nghe',
+  matching: 'Điểm nhóm ghép cặp',
+  cloze_text: 'Điểm nhóm điền một từ',
+};
+const certSections = activeSections.map((section) => {
+  const earned = section.items.reduce((acc, q) => acc + (gradesById.get(q.id)?.earned ?? 0), 0);
+  const max = section.items.reduce((acc, q) => acc + (gradesById.get(q.id)?.max ?? 0), 0);
+  return {
+    key: section.key,
+    label: certGroupLabels[section.key] || section.label,
+    earned: Math.round(earned * 100) / 100,
+    max: Math.round(max * 100) / 100,
+  };
+});
+const hasEssayQuestions = tlQuestions.length > 0;
+const certDateObj = new Date(attempt.finished_at || attempt.started_at || Date.now());
+const certTimeStr = certDateObj.toLocaleTimeString('vi-VN', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  hour12: false,
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+const certDateStr = certDateObj.toLocaleDateString('vi-VN', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
+const certMetaParts = [
+  `Xác nhận lúc ${certTimeStr} ${certDateStr}`,
+  attempt.student_class ? attempt.student_class : null,
+  attempt.student_sbd ? `SBD ${attempt.student_sbd}` : null,
+  isPracticeResult ? 'Luyện tập' : `Mã kết quả #${String(attempt.id).slice(0, 8)}`,
+].filter(Boolean);
+const certDisplayScore = isVsat ? rawScore : score;
+const certDisplayMax = isVsat ? 150 : maxScaleScore;
 ---
 
 <Layout title={`Kết quả thi: ${exam.title}`}>
@@ -444,44 +494,95 @@ if (themeScore < 5.0) {
       </div>
     </div>
 
-    <!-- Score Visual Card -->
+    <!-- Certificate Result Card -->
     <div
-      class={`border rounded-2xl p-6 md:p-8 flex flex-col md:flex-row items-center justify-between gap-6 ${scoreTheme.bg}`}
+      id="exam-certificate"
+      class="relative rounded-2xl border-[3px] border-[#d4a438] shadow-xl overflow-hidden text-slate-800"
+      style="background-color: #fffdf7; background-image: repeating-linear-gradient(135deg, #fffdf7 0px, #fffdf7 14px, #fdf7e6 14px, #fdf7e6 28px);"
     >
-      <div class="text-center md:text-left space-y-2">
-        <span
-          class={`inline-flex items-center px-2.5 py-0.5 rounded text-xs font-bold bg-white/85 dark:bg-slate-900/90 border border-black/5 dark:border-white/10 uppercase tracking-wider ${scoreTheme.text}`}
-        >
-          {scoreTheme.title}
-        </span>
-        <p
-          class="text-sm font-medium text-gray-700 dark:text-slate-200 leading-relaxed max-w-md"
-        >
-          {scoreTheme.desc}
-        </p>
-        <!-- Score progress bar -->
-        <div class="w-full max-w-xs mt-3">
-          <div class="flex justify-between text-xs font-semibold text-gray-500 dark:text-slate-300 mb-1">
-            <span>0</span><span>{isVsat ? '150' : String(maxScaleScore)}</span>
-          </div>
-          <div class="h-2.5 bg-white/60 dark:bg-slate-800/80 rounded-full overflow-hidden">
-            <div
-              class={`h-full rounded-full transition-all ${themeScore >= 8 ? 'bg-emerald-500' : themeScore >= 5 ? 'bg-amber-500' : 'bg-rose-500'}`}
-              style={`width: ${Math.min(100, themeScore * 10)}%`}
-            ></div>
+      <!-- Inner corner brackets -->
+      <div class="pointer-events-none absolute top-3.5 left-3.5 w-6 h-6 border-t-2 border-l-2 border-[#b8862d] rounded-tl-sm"></div>
+      <div class="pointer-events-none absolute top-3.5 right-3.5 w-6 h-6 border-t-2 border-r-2 border-[#b8862d] rounded-tr-sm"></div>
+      <div class="pointer-events-none absolute bottom-3.5 left-3.5 w-6 h-6 border-b-2 border-l-2 border-[#b8862d] rounded-bl-sm"></div>
+      <div class="pointer-events-none absolute bottom-3.5 right-3.5 w-6 h-6 border-b-2 border-r-2 border-[#b8862d] rounded-br-sm"></div>
+
+      <div class="relative px-6 py-8 sm:px-10 sm:py-10 text-center space-y-5">
+        <!-- Gold Medal Icon -->
+        <div class="flex justify-center">
+          <div class="w-12 h-12 rounded-full bg-gradient-to-br from-[#eab308] to-[#b47b16] border-2 border-[#fef08a] shadow-md flex items-center justify-center ring-4 ring-[#d4a438]/20">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="9" r="5" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9.5 13.5L8 21l4-2 4 2-1.5-7.5" />
+            </svg>
           </div>
         </div>
-      </div>
 
-      <!-- Grade Circle -->
-      <div
-        class="w-32 h-32 rounded-full border-4 border-white dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg flex flex-col items-center justify-center flex-shrink-0"
-      >
-        <span class={`text-4xl font-black ${scoreTheme.text}`}>{isVsat ? rawScore : score}</span>
-        <span
-          class="text-[10px] font-bold text-gray-500 dark:text-slate-400 uppercase tracking-widest mt-0.5"
-          >{isVsat ? 'điểm thô / 150' : `trên ${maxScaleScore}`}</span
-        >
+        <!-- Title & Exam Info -->
+        <div class="space-y-1.5">
+          <h2 class="text-2xl sm:text-3xl font-black tracking-wide text-[#a87412] uppercase">
+            Kết quả
+          </h2>
+          <p class="text-sm sm:text-base font-medium text-slate-700">
+            {isPracticeResult ? "Chứng nhận hoàn thành bài luyện tập:" : "Chứng nhận hoàn thành bài kiểm tra:"}
+          </p>
+          <p class="text-lg sm:text-xl font-extrabold text-[#a11d1d] leading-snug max-w-2xl mx-auto">
+            {exam.title}
+          </p>
+          <p class="text-sm sm:text-base font-medium text-slate-700 pt-1">
+            Cấp cho:
+          </p>
+          <p class="text-2xl sm:text-3xl font-extrabold italic text-[#c48d24] tracking-wide">
+            {certStudentName}
+          </p>
+        </div>
+
+        <!-- Score breakdown by group -->
+        <div class="space-y-1.5 pt-2 text-sm sm:text-base text-slate-700">
+          {certSections.map((sec) => (
+            <p>
+              <span>{sec.label}: </span>
+              <span class="font-bold text-slate-900">
+                {sec.key === 'tl' && sec.max === 0 ? '0' : formatViScore(sec.earned)}
+              </span>
+            </p>
+          ))}
+        </div>
+
+        <!-- Total Score -->
+        <div class="pt-2">
+          <p class="text-base sm:text-lg font-extrabold text-[#a11d1d]">
+            Tổng điểm bài thi:{" "}
+            <span class="text-2xl sm:text-3xl font-black text-[#c81e1e]">
+              {formatViScore(certDisplayScore)}
+            </span>
+            <span class="text-sm font-semibold text-slate-600">
+              {" "}/ {certDisplayMax}
+            </span>
+          </p>
+          <p class={`text-xs font-bold mt-1.5 uppercase tracking-wider ${scoreTheme.text}`}>
+            {scoreTheme.title} — {scoreTheme.desc}
+          </p>
+        </div>
+
+        <!-- Essay Pending Notice -->
+        {hasEssayQuestions && (
+          <div class="max-w-xl mx-auto rounded-xl bg-[#f1f5f9] border border-slate-200/90 px-4 py-3 flex items-center justify-center gap-2.5 text-xs sm:text-sm text-slate-600">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 shrink-0 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span>Câu tự luận đang chờ giáo viên chấm. Điểm cuối cùng sẽ được cập nhật sau khi chấm xong.</span>
+          </div>
+        )}
+
+        <!-- Certificate Footer -->
+        <div class="pt-4 mt-4 border-t border-[#e8d9b5] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600">
+          <span class="text-center sm:text-left">
+            {certMetaParts.join(' · ')}
+          </span>
+          <span class="text-sm font-black tracking-wider text-[#1e5aa8] uppercase">
+            LỚP 12 LMS
+          </span>
+        </div>
       </div>
     </div>
 
@@ -590,6 +691,14 @@ if (themeScore < 5.0) {
 
     <!-- Action Buttons -->
     <div class="flex flex-wrap gap-3">
+      <button
+        type="button"
+        onclick="window.print()"
+        class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold shadow-md shadow-amber-500/10 transition cursor-pointer"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" /></svg>
+        In giấy chứng nhận
+      </button>
       <a
         href={`/exams/${id}`}
         class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-md shadow-blue-500/10 transition"
