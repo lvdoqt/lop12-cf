@@ -2,8 +2,6 @@ import { defineMiddleware } from 'astro:middleware';
 import { isMockModeForEnv, createServerSupabase } from './lib/supabase';
 import { db, setRuntimeEnv } from './services/db';
 import { withBase } from './lib/base';
-// @ts-ignore
-import { env } from 'cloudflare:workers';
 
 // Thêm base path (ví dụ '/lms') vào header Location của các redirect
 // (Astro.redirect / redirect không tự thêm base).
@@ -56,14 +54,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
     if (path === '' || !path.startsWith('/')) path = '/' + path;
   }
 
-  // Extract Cloudflare Workers runtime env
-  // This contains vars from wrangler.toml [vars] and CF Dashboard secrets.
-  let runtimeEnv: Record<string, string | undefined> | undefined = undefined;
-  try {
-    runtimeEnv = env;
-  } catch (e) {
-    console.warn('Could not read env from cloudflare:workers:', e);
-  }
+  // Extract Node.js / Vercel runtime env
+  const runtimeEnv: Record<string, string | undefined> =
+    typeof process !== 'undefined' && process.env
+      ? (process.env as Record<string, string | undefined>)
+      : {};
 
   // Store runtimeEnv in locals so pages/db service can use it
   context.locals.runtimeEnv = runtimeEnv;
