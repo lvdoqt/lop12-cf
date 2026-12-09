@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import type { PadletNote, PadletColor } from '../../../services/mockPadletStore';
 import { withBase } from '../../../lib/base';
 import { PadletRichContent } from './PadletRichContent';
@@ -66,21 +66,69 @@ export const PadletCard: React.FC<PadletCardProps> = ({
   const [authorName, setAuthorName] = useState(currentUser || '');
   const [isLiking, setIsLiking] = useState(false);
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+  const [localLikes, setLocalLikes] = useState<number>(note.likes || 0);
+  const [hasLiked, setHasLiked] = useState<boolean>(false);
+
+  const likedStorageKey = `padlet_liked_${boardCode}`;
+
+  useEffect(() => {
+    setLocalLikes(note.likes || 0);
+  }, [note.likes]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(likedStorageKey);
+      if (raw) {
+        const ids: string[] = JSON.parse(raw);
+        if (Array.isArray(ids) && ids.includes(note.id)) {
+          setHasLiked(true);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [likedStorageKey, note.id]);
+
+  const markLikedLocally = () => {
+    setHasLiked(true);
+    try {
+      const raw = localStorage.getItem(likedStorageKey);
+      const ids: string[] = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(ids) && !ids.includes(note.id)) {
+        ids.push(note.id);
+        localStorage.setItem(likedStorageKey, JSON.stringify(ids.slice(-200)));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const style = colorStyles[note.color] || colorStyles.yellow;
 
   const handleLike = async () => {
-    if (!allowLikes || isLiking) return;
+    if (!allowLikes || isLiking || hasLiked) return;
     setIsLiking(true);
+    setLocalLikes((prev) => prev + 1);
+    markLikedLocally();
     try {
       const res = await fetch(withBase(`/api/giao-vien/padlet/${boardCode}/notes/${note.id}/react`), {
         method: 'POST'
       });
-      if (res.ok) {
-        onRefresh();
+      const data = await res.json().catch(() => null);
+      if (res.ok && typeof data?.likes === 'number') {
+        setLocalLikes(data.likes);
+      } else if (res.status === 409) {
+        // Already liked on server (cookie) — keep hasLiked true, revert optimistic +1
+        setLocalLikes(note.likes || 0);
+      } else if (!res.ok) {
+        // Revert optimistic update on error
+        setLocalLikes(note.likes || 0);
+        setHasLiked(false);
       }
     } catch (e) {
       console.error(e);
+      setLocalLikes(note.likes || 0);
+      setHasLiked(false);
     } finally {
       setIsLiking(false);
     }
@@ -206,11 +254,16 @@ export const PadletCard: React.FC<PadletCardProps> = ({
           {allowLikes && (
             <button
               onClick={handleLike}
-              disabled={isLiking}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-white/70 dark:bg-black/20 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 shadow-sm border border-black/5 dark:border-white/10 active:scale-95 transition"
+              disabled={isLiking || hasLiked}
+              title={hasLiked ? 'Bạn đã thả tim ghi chú này' : 'Thả tim'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold shadow-sm border transition ${
+                hasLiked
+                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border-rose-300/70 dark:border-rose-800 cursor-default'
+                  : 'bg-white/70 dark:bg-black/20 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border-black/5 dark:border-white/10 active:scale-95'
+              }`}
             >
               <span>❤️</span>
-              <span>{note.likes || 0}</span>
+              <span>{localLikes}</span>
             </button>
           )}
 

@@ -127,20 +127,39 @@ export const PadletStudentView: React.FC<PadletStudentViewProps> = ({ board: ini
     } catch (e) {}
   }, []);
 
-  // Auto-refresh poll every 2.5s
+  // Auto-refresh poll every 15s (pauses when tab is hidden)
   useEffect(() => {
+    let inFlight = false;
+    let lastFetchedAt = Date.now();
+
     const fetchLatest = async () => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
       try {
         const res = await fetch(withBase(`/api/giao-vien/padlet/${board.code}`));
         if (res.ok) {
           const data = await res.json();
           setBoard(data);
+          lastFetchedAt = Date.now();
         }
-      } catch (err) {}
+      } catch (err) {
+      } finally {
+        inFlight = false;
+      }
     };
 
-    const timer = setInterval(fetchLatest, 2500);
-    return () => clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 5000) {
+        fetchLatest();
+      }
+    };
+
+    const timer = setInterval(fetchLatest, 15000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [board.code]);
 
   const handleCreateNote = async (e: React.FormEvent) => {
@@ -181,12 +200,6 @@ export const PadletStudentView: React.FC<PadletStudentViewProps> = ({ board: ini
           ...prev,
           notes: prev.notes.some((n) => n.id === createdNote.id) ? prev.notes : [...prev.notes, createdNote]
         }));
-        // Refresh
-        const latestRes = await fetch(withBase(`/api/giao-vien/padlet/${board.code}`));
-        if (latestRes.ok) {
-          const latest = await latestRes.json();
-          setBoard(latest);
-        }
       } else {
         const errData = await res.json().catch(() => null);
         alert(errData?.error || 'Không thể đăng bài (bảng có thể đang bị khóa)');

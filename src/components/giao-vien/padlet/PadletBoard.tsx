@@ -125,22 +125,40 @@ export const PadletBoard: React.FC<PadletBoardProps> = ({ board: initialBoard, i
     }
   };
 
-  // Auto-refresh poll every 2.5s
+  // Auto-refresh poll every 10s (pauses when tab is hidden)
   useEffect(() => {
+    let inFlight = false;
+    let lastFetchedAt = Date.now();
+
     const fetchLatest = async () => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
       try {
         const res = await fetch(withBase(`/api/giao-vien/padlet/${board.code}`));
         if (res.ok) {
           const data = await res.json();
           setBoard(data);
+          lastFetchedAt = Date.now();
         }
       } catch (err) {
         console.error('Lỗi cập nhật bảng:', err);
+      } finally {
+        inFlight = false;
       }
     };
 
-    const timer = setInterval(fetchLatest, 2500);
-    return () => clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 5000) {
+        fetchLatest();
+      }
+    };
+
+    const timer = setInterval(fetchLatest, 10000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [board.code]);
 
   // Fullscreen toggle
