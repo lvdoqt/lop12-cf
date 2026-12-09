@@ -21,7 +21,7 @@ if (!exam) {
   return Astro.redirect('/admin/exams');
 }
 
-const baseUrl = (import.meta.env.BASE_URL || '/lms').replace(/\/$/, '');
+const baseUrl = (import.meta.env.BASE_URL || '').replace(/\/$/, '');
 
 function toLocalDatetimeInput(iso?: string | null): string {
   if (!iso) return '';

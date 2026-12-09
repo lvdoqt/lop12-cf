@@ -12,7 +12,7 @@ if (!user || (user.role !== 'admin' && user.role !== 'teacher')) {
   return Astro.redirect('/dashboard');
 }
 
-const baseUrl = (import.meta.env.BASE_URL || '/lms').replace(/\/$/, '');
+const baseUrl = (import.meta.env.BASE_URL || '').replace(/\/$/, '');
 
 let errMsg = '';
 let submittedValues = {

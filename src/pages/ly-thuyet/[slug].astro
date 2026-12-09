@@ -51,7 +51,7 @@ const getSubjectColor = (slug: string) => {
 const color = getSubjectColor(subject.slug);
 
 // ── JSON-LD Course Schema ─────────────────────────────────────────────────────────────────
-const siteUrl = 'https://lop12.com/lms';
+const siteUrl = 'https://lms.lop12.com';
 
 // Mô tả chi tiết theo từng môn học
 const subjectDescriptions: Record<string, string> = {
@@ -159,7 +159,7 @@ const breadcrumbs = [
   </div>
 </Layout>
 
-<script is:inline define:vars={{ baseUrl: (import.meta.env.BASE_URL || '/lms').replace(/\/$/, ''), subjectSlug: subject.slug, subjectName: subject.name, color }}>
+<script is:inline define:vars={{ baseUrl: (import.meta.env.BASE_URL || '').replace(/\/$/, ''), subjectSlug: subject.slug, subjectName: subject.name, color }}>
   const lessonsBtn = document.getElementById('tab-lessons-btn');
   const examsBtn = document.getElementById('tab-exams-btn');
   const lessonsContent = document.getElementById('tab-lessons-content');

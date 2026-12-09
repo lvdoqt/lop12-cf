@@ -4,8 +4,7 @@ import vercel from '@astrojs/vercel';
 import react from '@astrojs/react';
 
 export default defineConfig({
-  site: 'https://lop12.com',
-  base: '/lms',
+  site: 'https://lms.lop12.com',
   output: 'server',
   adapter: vercel(),
   integrations: [
