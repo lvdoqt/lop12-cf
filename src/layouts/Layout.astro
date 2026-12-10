@@ -46,7 +46,7 @@ const isForumRoute = /(^|\/)forum(\/|$)/.test(Astro.url.pathname);
 const activeSidebar = showSidebar && !isForumRoute && user !== null;
 
 // Canonical URL — dùng URL hiện tại nếu không được override
-const siteUrl = 'https://lms.lop12.com';
+const siteUrl = (Astro.site?.origin || import.meta.env.SITE || 'https://lop12.com').replace(/\/+$/, '');
 const base = (import.meta.env.BASE_URL || '').replace(/\/+$/, '');
 const canonicalUrl = canonical
   ? (canonical.startsWith('http') ? canonical : `${siteUrl}${base}${canonical}`)
@@ -87,7 +87,7 @@ if (breadcrumbs && breadcrumbs.length > 0) {
         '@type': 'ListItem',
         position: 1,
         name: 'Trang chủ',
-        item: siteUrl + base,
+        item: siteUrl + (base || '/'),
       },
       ...breadcrumbs.map((bc, i) => ({
         '@type': 'ListItem',

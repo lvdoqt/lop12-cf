@@ -13,20 +13,19 @@ if (!course || !course.is_published) return Astro.redirect('/khoa-hoc');
 
 const lessons = await db.getCourseLessons(course.id);
 const publishedLessons = lessons.filter(l => l.is_published);
-const reviewQuizCounts = new Map(await Promise.all(
-  publishedLessons.map(async lesson => [lesson.id, (await db.getLessonReviewQuestions(lesson.id)).length] as const),
-));
+const publishedLessonIds = publishedLessons.map(l => l.id);
 
-let isEnrolled = false;
+const [reviewQuizCountRecord, isEnrolled] = await Promise.all([
+  db.getLessonReviewQuestionCounts(publishedLessonIds),
+  user ? db.isUserEnrolled(course.id, user.id) : Promise.resolve(false),
+]);
+
 let completedIds = new Set<string>();
 let learnerInsights: Awaited<ReturnType<typeof db.getUserCourseInsights>> | null = null;
 
-if (user) {
-  isEnrolled = await db.isUserEnrolled(course.id, user.id);
-  if (isEnrolled) {
-    learnerInsights = await db.getUserCourseInsights(user.id, course.id);
-    learnerInsights.lessonProgress.filter(p => p.completed).forEach(p => completedIds.add(p.lesson_id));
-  }
+if (user && isEnrolled) {
+  learnerInsights = await db.getUserCourseInsights(user.id, course.id, publishedLessonIds);
+  learnerInsights.lessonProgress.filter(p => p.completed).forEach(p => completedIds.add(p.lesson_id));
 }
 
 const progressPct = publishedLessons.length > 0 ? Math.round((completedIds.size / publishedLessons.length) * 100) : 0;
@@ -165,7 +164,7 @@ function formatStudyTime(seconds: number) {
                     <div class="flex items-center gap-3 mt-0.5 text-xs text-gray-400 dark:text-slate-500">
                       {lesson.duration && <span>{lesson.duration} phút</span>}
                       {lesson.video_url && <span class="text-blue-400">▶ Video</span>}
-                      {reviewQuizCounts.get(lesson.id) ? <span class="font-semibold text-violet-500">◉ {reviewQuizCounts.get(lesson.id)} câu ôn tập</span> : null}
+                      {reviewQuizCountRecord[lesson.id] ? <span class="font-semibold text-violet-500">◉ {reviewQuizCountRecord[lesson.id]} câu ôn tập</span> : null}
                       {!done && lessonProgress && lesson.video_url && <span class="text-amber-500">Đang học · {Math.min(100, Math.round(Number(lessonProgress.video_watched_seconds || 0) / Math.max(Number(lessonProgress.video_duration_seconds || 0), 1) * 100))}% video</span>}
                     </div>
                   </div>

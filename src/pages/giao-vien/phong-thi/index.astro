@@ -11,13 +11,13 @@ if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
   return Astro.redirect(withBase('/dashboard'));
 }
 
-// Load exams for this teacher
-const exams = await db.getExams(undefined, user.id);
+// Load exams and existing rooms for this teacher in parallel
+const [exams, teacherRooms] = await Promise.all([
+  db.getExams(undefined, user.id),
+  roomStore.getTeacherRooms(user.id),
+]);
 // Also get all exams if teacher has no exams yet
 const allExams = exams.length > 0 ? exams : await db.getExams();
-
-// Get teacher's existing rooms
-const teacherRooms = await roomStore.getTeacherRooms(user.id);
 ---
 
 <Layout title="Phong thi ao - Giao vien">

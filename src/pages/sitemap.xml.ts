@@ -17,7 +17,7 @@ const STATIC_PAGES = [
 export const GET: APIRoute = async ({ request }) => {
   // Lấy base URL từ request header hoặc dùng mặc định
   const origin = new URL(request.url).origin;
-  const base = import.meta.env.BASE_URL; // '/lms'
+  const base = (import.meta.env.BASE_URL || '').replace(/\/+$/, '');
 
   // Lấy dữ liệu động song song
   const [subjects, exams, lessonEntries, courses] = await Promise.all([

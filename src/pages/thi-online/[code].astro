@@ -185,7 +185,9 @@ const questionsForClient = preparedQuestions.map(q => ({
     let answers: Record<string, any> = {};
     let timerInterval: any = null;
     let progressInterval: any = null;
-    let pollInterval: any = null;
+    let pollTimer: any = null;
+    let realtimeSubscribed = false;
+    let lastReportedCount = -1;
     let remainingSeconds = roomDuration * 60;
     let started = false;
 
@@ -202,22 +204,40 @@ const questionsForClient = preparedQuestions.map(q => ({
     const waitingName = document.getElementById('waiting-name');
     const questionsContainer = document.getElementById('questions-container');
 
+    function stopWaitPolling() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function scheduleWaitPoll() {
+      stopWaitPolling();
+      if (started) return;
+      const delayMs = realtimeSubscribed
+        ? 20000 + Math.floor(Math.random() * 5000)
+        : 10000 + Math.floor(Math.random() * 3000);
+      pollTimer = setTimeout(checkRoomStatus, delayMs);
+    }
+
     // Subscribe to realtime room updates
     if (realtimeChannel) {
       realtimeChannel
         .on('broadcast', { event: 'room_status' }, ({ payload }) => {
           if (payload?.status === 'active' && !started) {
-            if (pollInterval) clearInterval(pollInterval);
+            stopWaitPolling();
             waitingRoom?.classList.add('hidden');
             if (waitingRoom) waitingRoom.style.display = '';
             startExam();
           } else if (payload?.status === 'closed') {
-            if (pollInterval) clearInterval(pollInterval);
+            stopWaitPolling();
             alert('Giao vien da dong phong thi.');
             window.location.href = (window.withBase || ((p: string) => p))('/thi-online');
           }
         })
-        .subscribe();
+        .subscribe((status) => {
+          realtimeSubscribed = status === 'SUBSCRIBED';
+        });
     }
 
     // ── Init ───────────────────────────────────────────────────────────────────
@@ -259,28 +279,36 @@ const questionsForClient = preparedQuestions.map(q => ({
           waitingRoom.classList.remove('hidden');
           waitingRoom.style.display = 'flex';
         }
-        // Poll fallback for room activation
-        pollInterval = setInterval(checkRoomStatus, 3000);
+        // Poll fallback for room activation (jittered, pauses when tab is hidden)
+        scheduleWaitPoll();
       }
     });
 
     async function checkRoomStatus() {
+      if (started) return;
+      if (document.visibilityState === 'hidden') {
+        scheduleWaitPoll();
+        return;
+      }
       try {
         const res = await fetch((window.withBase || ((p: string) => p))('/api/rooms/' + roomCode));
         const data = await res.json();
         if (res.ok && data.room && data.room.status === 'active' && !started) {
-          clearInterval(pollInterval);
+          stopWaitPolling();
           if (waitingRoom) {
             waitingRoom.classList.add('hidden');
             waitingRoom.style.display = '';
           }
           startExam();
+          return;
         } else if (data.room && data.room.status === 'closed') {
-          clearInterval(pollInterval);
+          stopWaitPolling();
           alert('Giao vien da dong phong thi.');
           window.location.href = (window.withBase || ((p: string) => p))('/thi-online');
+          return;
         }
       } catch (_) {}
+      scheduleWaitPoll();
     }
 
     // ── Exam start ─────────────────────────────────────────────────────────────
@@ -312,12 +340,12 @@ const questionsForClient = preparedQuestions.map(q => ({
       timerInterval = setInterval(() => {
         remainingSeconds = Math.max(0, remainingSeconds - 1);
         updateTimer();
-        if (remainingSeconds <= 0) submitExam();
+        if (remainingSeconds <= 0) submitExam(true);
       }, 1000);
       updateTimer();
 
-      // Progress reporter (every 10s)
-      progressInterval = setInterval(reportProgress, 10000);
+      // Progress reporter (every ~30-35s with jitter, skips unchanged/hidden)
+      progressInterval = setInterval(() => reportProgress(false), 30000 + Math.floor(Math.random() * 5000));
 
       // Submit button
       document.getElementById('submit-btn').addEventListener('click', () => {
@@ -326,7 +354,7 @@ const questionsForClient = preparedQuestions.map(q => ({
         if (pct < 100) {
           if (!confirm('Ban con ' + (questions.length - count) + ' cau chua tra loi. Nop bai ngay?')) return;
         }
-        submitExam();
+        submitExam(false);
       });
     }
 
@@ -339,14 +367,18 @@ const questionsForClient = preparedQuestions.map(q => ({
     }
 
     // ── Progress update ────────────────────────────────────────────────────────
-    async function reportProgress() {
+    async function reportProgress(force = false) {
       if (!participant || !started) return;
+      if (!force && document.visibilityState === 'hidden') return;
+      const count = Object.keys(answers).length;
+      if (!force && count === lastReportedCount) return;
       try {
-        await fetch((window.withBase || ((p: string) => p))('/api/rooms/' + roomCode + '/progress'), {
+        const res = await fetch((window.withBase || ((p: string) => p))('/api/rooms/' + roomCode + '/progress'), {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ participantId: participant.id, answeredCount: Object.keys(answers).length }),
+          body: JSON.stringify({ participantId: participant.id, answeredCount: count }),
         });
+        if (res.ok) lastReportedCount = count;
       } catch (_) {}
     }
 
@@ -587,43 +619,65 @@ const questionsForClient = preparedQuestions.map(q => ({
     }
 
     // ── Submit ─────────────────────────────────────────────────────────────────
-    async function submitExam() {
+    let isSubmitting = false;
+    async function submitExam(autoSubmit = false) {
+      if (isSubmitting) return;
+      isSubmitting = true;
       if (timerInterval) clearInterval(timerInterval);
       if (progressInterval) clearInterval(progressInterval);
 
-      document.getElementById('submit-btn').disabled = true;
-      document.getElementById('submit-btn').textContent = 'Dang nop...';
-
-      // Final progress sync
-      await reportProgress();
-
-      try {
-        const res = await fetch((window.withBase || ((p: string) => p))('/api/rooms/' + roomCode + '/progress'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ participantId: participant.id, answers }),
-        });
-        const data = await res.json();
-        if (res.ok) {
-          if (realtimeChannel && participant) {
-            realtimeChannel.send({
-              type: 'broadcast',
-              event: 'submitted',
-              payload: {
-                participantId: participant.id,
-                score: data.score,
-                answeredCount: Object.keys(answers).length,
-                displayName: participant.display_name,
-              },
-            });
-          }
-          showResult(data.score, data.participant);
-        } else {
-          alert('Loi nop bai: ' + (data.error || 'Unknown'));
-        }
-      } catch (e) {
-        alert('Loi ket noi khi nop bai. Thu lai sau.');
+      const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement | null;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Dang nop...';
       }
+
+      // Spread auto-submit traffic when 100+ students hit 00:00 simultaneously
+      if (autoSubmit) {
+        await new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 2500)));
+      }
+
+      const maxRetries = 3;
+      let lastError = 'Loi ket noi khi nop bai. Thu lai sau.';
+      for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        try {
+          const res = await fetch((window.withBase || ((p: string) => p))('/api/rooms/' + roomCode + '/progress'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ participantId: participant.id, answers }),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data) {
+            if (realtimeChannel && participant) {
+              realtimeChannel.send({
+                type: 'broadcast',
+                event: 'submitted',
+                payload: {
+                  participantId: participant.id,
+                  score: data.score,
+                  answeredCount: Object.keys(answers).length,
+                  displayName: participant.display_name,
+                },
+              });
+            }
+            showResult(data.score, data.participant);
+            return;
+          }
+          lastError = data?.error ? 'Loi nop bai: ' + data.error : lastError;
+          const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+          if (!retryable || attempt >= maxRetries) break;
+        } catch (_) {
+          if (attempt >= maxRetries) break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt + Math.floor(Math.random() * 500)));
+      }
+
+      isSubmitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Nop bai';
+      }
+      alert(lastError);
     }
 
     function showResult(score, participantData) {

@@ -6,11 +6,12 @@ import { forumRelativeTime } from '../../lib/forum-format';
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/login');
 
-const [notifications, unreadCount, threads] = await Promise.all([
+const [notifications, unreadCount] = await Promise.all([
   db.getForumNotifications(user.id, false, 50),
   db.getUnreadForumNotificationCount(user.id),
-  db.getForumThreads({ limit: 1000 }),
 ]);
+const threadIds = [...new Set(notifications.map(n => n.payload.thread_id).filter((id): id is string => Boolean(id)))];
+const threads = await db.getForumThreadsByIds(threadIds);
 const threadMap = new Map(threads.map(t => [t.id, t]));
 
 const typeMeta: Record<string, { icon: string; label: string }> = {

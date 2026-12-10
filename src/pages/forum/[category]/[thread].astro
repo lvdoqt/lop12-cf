@@ -18,13 +18,14 @@ const isStaff = user?.role === 'teacher' || user?.role === 'admin';
 const canReply = !!user && thread.status !== 'locked' && thread.status !== 'archived';
 const canAccept = !!user && (user.id === thread.author_id || isStaff);
 
-const [interactions, reactions, posts, related, mentionCandidates] = await Promise.all([
+const [interactions, reactions, related, mentionCandidates] = await Promise.all([
   viewerId ? db.getForumInteractions(viewerId) : Promise.resolve(null),
   db.getForumThreadReactions(thread.id),
-  db.getDecoratedForumPosts(thread.id, viewerId),
-  db.getRelatedForumThreads(thread.id, 5),
-  db.getForumLeaderboard(30),
+  db.getRelatedForumThreads(thread.id, 5, thread),
+  canReply ? db.getForumLeaderboard(30) : Promise.resolve([]),
 ]);
+const posts = await db.getDecoratedForumPosts(thread.id, viewerId, thread.posts || [], reactions);
+const isThreadClosed = thread.status === 'locked' || thread.status === 'archived';
 const bookmarked = !!interactions?.bookmarks.includes(thread.id);
 const following = !!interactions?.follows.includes(thread.id);
 
@@ -320,12 +321,22 @@ const structuredData = {
   }
 </style>
 
-<script is:inline define:vars={{ threadId: thread.id, threadTitle: thread.title, initialReplyCount: thread.reply_count ?? 0 }}>
+<script is:inline define:vars={{ threadId: thread.id, threadTitle: thread.title, initialReplyCount: thread.reply_count ?? 0, isThreadClosed }}>
   (function () {
-    // Đếm lượt xem (không cache ở API nên vẫn chính xác với trang public).
-    fetch(window.withBase('/api/forum/threads/' + encodeURIComponent(threadId) + '/view'), {
-      method: 'POST',
-    }).catch(function () {});
+    // Đếm lượt xem tối đa 1 lần / phiên trình duyệt cho mỗi bài viết để tránh spam write khi reload.
+    try {
+      var viewedKey = 'forum_viewed_' + threadId;
+      if (!sessionStorage.getItem(viewedKey)) {
+        sessionStorage.setItem(viewedKey, '1');
+        fetch(window.withBase('/api/forum/threads/' + encodeURIComponent(threadId) + '/view'), {
+          method: 'POST',
+        }).catch(function () {});
+      }
+    } catch (e) {
+      fetch(window.withBase('/api/forum/threads/' + encodeURIComponent(threadId) + '/view'), {
+        method: 'POST',
+      }).catch(function () {});
+    }
 
     var form = document.getElementById('forum-reply-form');
     var bodyInput = document.getElementById('forum-reply-body');
@@ -674,11 +685,12 @@ const structuredData = {
     var bannerText = document.getElementById('forum-new-reply-text');
     var reloadBtn = document.getElementById('forum-reload-btn');
     var lastReplyCount = initialReplyCount;
-    if (banner && reloadBtn) {
+    if (banner && reloadBtn && !isThreadClosed) {
       reloadBtn.addEventListener('click', function () { window.location.reload(); });
-      setInterval(async function () {
+      var activityTimer = setInterval(async function () {
+        if (document.visibilityState === 'hidden') return;
         try {
-          var response = await fetch(window.withBase('/api/forum/threads/' + encodeURIComponent(threadId) + '/activity'), { cache: 'no-store' });
+          var response = await fetch(window.withBase('/api/forum/threads/' + encodeURIComponent(threadId) + '/activity'));
           if (!response.ok) return;
           var data = await response.json();
           if (data.reply_count > lastReplyCount) {
@@ -686,11 +698,12 @@ const structuredData = {
             if (bannerText) bannerText.textContent = '💬 Có ' + data.reply_count + ' trả lời mới.';
             banner.classList.remove('hidden');
             banner.classList.add('flex');
+            clearInterval(activityTimer);
           }
         } catch (error) {
           // Không làm phiền người dùng khi mất mạng — lần poll sau sẽ thử lại.
         }
-      }, 20000);
+      }, 60000 + Math.floor(Math.random() * 10000));
     }
   })();
 </script>

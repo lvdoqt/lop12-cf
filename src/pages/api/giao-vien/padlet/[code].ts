@@ -15,7 +15,10 @@ export const GET: APIRoute = async ({ params }) => {
 
     return new Response(JSON.stringify(board), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' }
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=5, s-maxage=10, stale-while-revalidate=20',
+      }
     });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err?.message || 'Server error' }), {

@@ -19,23 +19,40 @@ export default function PollManager() {
   const optionInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Auto-refresh poll data
+  // Auto-refresh poll data every 5s (skips hidden tabs and overlapping requests)
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | undefined;
-    if (poll?.code && poll?.status === 'active') {
-      const code = poll.code;
-      interval = setInterval(async () => {
-        try {
-          const res = await fetch(withBase(`/api/giao-vien/polls/${code}`));
-          if (res.ok) {
-            const data = await res.json();
-            setPoll(data);
-          }
-        } catch (err) {}
-      }, 1500);
-    }
+    if (!poll?.code || poll?.status !== 'active') return;
+    const code = poll.code;
+    let inFlight = false;
+    let lastFetchedAt = Date.now();
+
+    const fetchLatest = async () => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const res = await fetch(withBase(`/api/giao-vien/polls/${code}`));
+        if (res.ok) {
+          const data = await res.json();
+          setPoll(data);
+          lastFetchedAt = Date.now();
+        }
+      } catch (err) {
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 4000) {
+        fetchLatest();
+      }
+    };
+
+    const interval = setInterval(fetchLatest, 5000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      if (interval) clearInterval(interval);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [poll?.code, poll?.status]);
 

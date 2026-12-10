@@ -1,7 +1,24 @@
 import { defineMiddleware } from 'astro:middleware';
+import { getSecret } from 'astro:env/server';
 import { isMockModeForEnv, createServerSupabase } from './lib/supabase';
 import { db, setRuntimeEnv } from './services/db';
 import { withBase } from './lib/base';
+import { getCachedAuthUser, setCachedAuthUser } from './lib/auth-cache';
+
+function createRuntimeEnv(): Record<string, string | undefined> {
+  const procEnv: Record<string, string | undefined> =
+    typeof process !== 'undefined' && process.env
+      ? (process.env as Record<string, string | undefined>)
+      : {};
+  return new Proxy(procEnv, {
+    get(target, prop) {
+      if (typeof prop !== 'string') return Reflect.get(target, prop);
+      const secret = getSecret(prop);
+      if (secret !== undefined) return secret;
+      return target[prop];
+    },
+  });
+}
 
 // Thêm base path (ví dụ '/lms') vào header Location của các redirect
 // (Astro.redirect / redirect không tự thêm base).
@@ -54,11 +71,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
     if (path === '' || !path.startsWith('/')) path = '/' + path;
   }
 
-  // Extract Node.js / Vercel runtime env
-  const runtimeEnv: Record<string, string | undefined> =
-    typeof process !== 'undefined' && process.env
-      ? (process.env as Record<string, string | undefined>)
-      : {};
+  // Extract runtime env (works on Cloudflare Workers via astro:env/server and Vercel/Node via process.env)
+  const runtimeEnv = createRuntimeEnv();
 
   // Store runtimeEnv in locals so pages/db service can use it
   context.locals.runtimeEnv = runtimeEnv;
@@ -73,7 +87,23 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // Initialize locals
   context.locals.user = null;
 
-  const mockUserId = allowMock ? context.cookies.get('mock-user-id')?.value : undefined;
+  const method = context.request.method;
+  const isPublicNoAuthApi =
+    (method === 'GET' && (
+      path === '/api/exams-by-subject' ||
+      /^\/api\/forum\/threads\/[^/]+\/activity$/.test(path) ||
+      /^\/api\/rooms\/[^/]+$/.test(path) ||
+      /^\/api\/giao-vien\/padlet\/[^/]+$/.test(path) ||
+      /^\/api\/giao-vien\/polls\/[^/]+$/.test(path)
+    )) ||
+    (method === 'POST' && (
+      /^\/api\/forum\/threads\/[^/]+\/view$/.test(path) ||
+      /^\/api\/polls\/[^/]+\/vote$/.test(path) ||
+      /^\/api\/rooms\/[^/]+\/join$/.test(path)
+    )) ||
+    ((method === 'PATCH' || method === 'POST') && /^\/api\/rooms\/[^/]+\/progress$/.test(path));
+
+  const mockUserId = !isPublicNoAuthApi && allowMock ? context.cookies.get('mock-user-id')?.value : undefined;
   if (mockUserId) {
     // Nếu ID là mock (không phải UUID hợp lệ), tìm trực tiếp trong mock users
     // thay vì gửi lên Supabase để tránh lỗi "invalid input syntax for type uuid"
@@ -85,43 +115,47 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  if (!context.locals.user) {
-    // In production, verify session cookies with Supabase
+  if (!isPublicNoAuthApi && !context.locals.user) {
+    // In production, verify session cookies with Supabase (with 30s in-memory cache)
     const accessToken = context.cookies.get('sb-access-token')?.value;
     const refreshToken = context.cookies.get('sb-refresh-token')?.value;
 
     if (accessToken) {
-      const supabaseServer = createServerSupabase(runtimeEnv);
-      try {
-        // Set session from cookies - this also handles token refresh automatically
-        const { data: { session }, error: sessionError } = await supabaseServer.auth.setSession({
-          access_token: accessToken,
-          refresh_token: refreshToken || ''
-        });
-        
-        if (!sessionError && session?.user) {
-          const { data: profile, error: profileError } = await supabaseServer
-            .from('users')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
+      const cachedUser = getCachedAuthUser(accessToken);
+      if (cachedUser) {
+        context.locals.user = cachedUser;
+      } else {
+        const supabaseServer = createServerSupabase(runtimeEnv);
+        try {
+          // Set session from cookies - this also handles token refresh automatically
+          const { data: { session }, error: sessionError } = await supabaseServer.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken || ''
+          });
 
-          if (profile && !profileError) {
-            context.locals.user = profile;
-          } else {
-            // Graceful fallback profile
-            context.locals.user = {
-              id: session.user.id,
-              email: session.user.email || '',
-              fullname: session.user.user_metadata?.fullname || session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Học Sinh',
-              avatar_url: session.user.user_metadata?.avatar_url || 'https://api.dicebear.com/7.x/adventurer/svg?seed=default',
-              role: 'student',
-              created_at: new Date().toISOString(),
-            };
+          if (!sessionError && session?.user) {
+            const { data: profile, error: profileError } = await supabaseServer
+              .from('users')
+              .select('*')
+              .eq('id', session.user.id)
+              .single();
+
+            const resolvedUser = (profile && !profileError)
+              ? profile
+              : {
+                  id: session.user.id,
+                  email: session.user.email || '',
+                  fullname: session.user.user_metadata?.fullname || session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Học Sinh',
+                  avatar_url: session.user.user_metadata?.avatar_url || 'https://api.dicebear.com/7.x/adventurer/svg?seed=default',
+                  role: 'student' as const,
+                  created_at: new Date().toISOString(),
+                };
+            context.locals.user = resolvedUser;
+            setCachedAuthUser(accessToken, resolvedUser);
           }
+        } catch (e) {
+          console.error('Middleware auth check failed:', e);
         }
-      } catch (e) {
-        console.error('Middleware auth check failed:', e);
       }
     }
   }
@@ -223,9 +257,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // ============================================================
   if (context.request.method === 'GET' && finalResponse.status < 400) {
 
-    // API routes — không cache, private
+    // API routes — giữ nguyên Cache-Control nếu route public đã tự đặt, mặc định private, no-store
     if (isApiRoute) {
-      finalResponse.headers.set('Cache-Control', 'private, no-store');
+      if (!finalResponse.headers.has('Cache-Control')) {
+        finalResponse.headers.set('Cache-Control', 'private, no-store');
+      }
       return finalResponse;
     }
 
@@ -254,8 +290,20 @@ export const onRequest = defineMiddleware(async (context, next) => {
       finalResponse.headers.set('Cache-Control', 'public, max-age=3600, s-maxage=7200, stale-while-revalidate=86400');
     }
     // Môn học & Bài học: 1h browser, 24h CDN
-    else if (path.startsWith('/ly-thuyet/') || /^\/[a-z0-9-]+-12\/[a-z0-9-]+$/.test(path)) {
+    else if (path === '/ly-thuyet' || path.startsWith('/ly-thuyet/') || /^\/[a-z0-9-]+-12\/[a-z0-9-]+$/.test(path)) {
       finalResponse.headers.set('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400');
+    }
+    // Khóa học & danh sách khóa học (public cho khách): 2m browser, 5m CDN
+    else if (/^\/khoa-hoc(?:\/[^/]+)?$/.test(path)) {
+      finalResponse.headers.set('Cache-Control', 'public, max-age=120, s-maxage=300, stale-while-revalidate=3600');
+    }
+    // Danh sách đề thi & V-SAT (public cho khách): 5m browser, 10m CDN
+    else if (path === '/de-thi' || path === '/v-sat' || path === '/thi-online') {
+      finalResponse.headers.set('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=3600');
+    }
+    // Trang bình chọn khảo sát nhanh (public cho học sinh quét QR): 5s browser, 10s CDN
+    else if (/^\/thi-online\/poll\/[^/]+$/.test(path)) {
+      finalResponse.headers.set('Cache-Control', 'public, max-age=5, s-maxage=10, stale-while-revalidate=20');
     }
     // Trang đề thi info (public): 30m browser, 1h CDN
     else if (isExamInfoPage) {

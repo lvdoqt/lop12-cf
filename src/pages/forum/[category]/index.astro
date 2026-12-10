@@ -5,7 +5,8 @@ import { db } from '../../../services/db';
 import type { ForumThreadStatus } from '../../../types';
 
 const slug = Astro.params.category || '';
-const category = await db.getForumCategoryBySlug(slug);
+const allCategories = await db.getForumCategories();
+const category = allCategories.find(c => c.slug === slug) || null;
 if (!category) {
   return Astro.redirect('/forum');
 }
@@ -23,9 +24,8 @@ const tag = Astro.url.searchParams.get('tag')?.trim() || '';
 const page = Math.max(1, Number(Astro.url.searchParams.get('page')) || 1);
 const pageSize = 20;
 
-const [threadPage, allCategories, categoryThreads] = await Promise.all([
+const [threadPage, categoryThreads] = await Promise.all([
   db.getForumThreadPage({ categoryId: category.id, search: q, status, sort, tag }, page, pageSize),
-  db.getForumCategories(),
   db.getForumThreads({ categoryId: category.id, limit: 200 }),
 ]);
 const threads = threadPage.threads;

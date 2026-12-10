@@ -521,6 +521,142 @@ function mockForumUserStats(): ForumUserStat[] {
   }).filter(s => s.threads_count + s.answers_count > 0 || s.user?.role === 'teacher' || s.user?.role === 'admin');
 }
 
+// Short-TTL in-memory cache + in-flight request coalescing for hot read queries
+class TtlCache<T> {
+  private store = new Map<string, { data: T; expiresAt: number }>();
+  private inFlight = new Map<string, Promise<T>>();
+  constructor(private readonly maxEntries = 200) {}
+
+  get(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return structuredClone(entry.data);
+  }
+
+  set(key: string, value: T, ttlMs: number): void {
+    if (this.store.size >= this.maxEntries && !this.store.has(key)) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) this.store.delete(oldestKey);
+    }
+    this.store.set(key, { data: structuredClone(value), expiresAt: Date.now() + ttlMs });
+  }
+
+  async getOrLoad(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+    const cached = this.get(key);
+    if (cached !== undefined) return cached;
+    const pending = this.inFlight.get(key);
+    if (pending) return structuredClone(await pending);
+    const promise = loader().then((result) => {
+      this.set(key, result, ttlMs);
+      return result;
+    }).finally(() => {
+      this.inFlight.delete(key);
+    });
+    this.inFlight.set(key, promise);
+    return structuredClone(await promise);
+  }
+
+  delete(key: string): void {
+    this.store.delete(key);
+  }
+
+  clear(): void {
+    this.store.clear();
+  }
+}
+
+const _subjectsCache = new TtlCache<Subject[]>(4);
+const _examsCache = new TtlCache<(Exam & { subject?: Subject })[]>(50);
+const _examBySlugCache = new TtlCache<(Exam & { subject?: Subject }) | null>(100);
+const _examByIdCache = new TtlCache<(Exam & { subject?: Subject }) | null>(100);
+const _roomByCodeCache = new TtlCache<ExamRoom | null>(100);
+const _roomByIdCache = new TtlCache<ExamRoom | null>(100);
+const _roomParticipantsCache = new TtlCache<RoomParticipant[]>(50);
+const _coursesListCache = new TtlCache<any[]>(50);
+const _courseBySlugCache = new TtlCache<(Course & { subject?: Subject }) | null>(100);
+const _courseByIdCache = new TtlCache<(Course & { subject?: Subject }) | null>(100);
+const _courseLessonsCache = new TtlCache<CourseLesson[]>(100);
+const _courseLessonByIdCache = new TtlCache<CourseLesson | null>(300);
+const _videoQuizzesCache = new TtlCache<CourseLessonQuiz[]>(300);
+const _reviewQuestionsCache = new TtlCache<CourseLessonReviewQuestion[]>(300);
+const _reviewQuestionCountsCache = new TtlCache<Record<string, number>>(100);
+const _enrollmentCache = new TtlCache<boolean>(1000);
+const _userNamesCache = new TtlCache<Record<string, string>>(200);
+const _forumCategoriesCache = new TtlCache<(ForumCategory & { thread_count: number })[]>(4);
+const _forumStatsCache = new TtlCache<ForumStats>(4);
+const _forumThreadsRawCache = new TtlCache<ForumThread[]>(4);
+const _forumLeaderboardCache = new TtlCache<ForumUserStat[]>(20);
+const _forumActivityCache = new TtlCache<{ id: string; reply_count: number; last_activity_at: string; status: string; accepted_post_id: string | null } | null>(200);
+const _forumUnreadCache = new TtlCache<number>(500);
+
+function invalidateCourseCaches(courseId?: string) {
+  _coursesListCache.clear();
+  _courseBySlugCache.clear();
+  if (courseId) {
+    _courseByIdCache.delete(courseId);
+    _courseLessonsCache.delete(courseId);
+  } else {
+    _courseByIdCache.clear();
+    _courseLessonsCache.clear();
+  }
+}
+
+function invalidateLessonCaches(lessonId?: string, courseId?: string) {
+  invalidateCourseCaches(courseId);
+  _reviewQuestionCountsCache.clear();
+  if (lessonId) {
+    _courseLessonByIdCache.delete(lessonId);
+    _videoQuizzesCache.delete(lessonId);
+    _reviewQuestionsCache.delete(lessonId);
+  } else {
+    _courseLessonByIdCache.clear();
+    _videoQuizzesCache.clear();
+    _reviewQuestionsCache.clear();
+  }
+}
+
+function invalidateForumReadCaches(threadId?: string) {
+  _forumCategoriesCache.clear();
+  _forumStatsCache.clear();
+  _forumThreadsRawCache.clear();
+  _forumLeaderboardCache.clear();
+  if (threadId) {
+    _forumActivityCache.delete(threadId);
+  } else {
+    _forumActivityCache.clear();
+  }
+}
+
+async function fetchForumAuthorsByIds(client: any, userIds: string[]): Promise<Map<string, ForumAuthor>> {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+  const { data, error } = await client
+    .from('users')
+    .select('id, fullname, avatar_url, role')
+    .in('id', uniqueIds);
+  if (error) {
+    forumWarn('fetchForumAuthorsByIds', error);
+    return new Map();
+  }
+  return forumAuthorMap((data || []) as User[]);
+}
+
+// Short-TTL in-memory cache for exam questions to handle 100+ concurrent exam loads/submissions
+const EXAM_QUESTIONS_CACHE_TTL_MS = 45_000;
+const _examQuestionsCache = new Map<string, { data: (Question & { answers: Answer[] })[]; expiresAt: number }>();
+
+function invalidateExamQuestionsCache(examId?: string) {
+  if (examId) {
+    _examQuestionsCache.delete(examId);
+  } else {
+    _examQuestionsCache.clear();
+  }
+}
+
 export const db = {
   // --------------------------------------------------------------------------
   // SUBJECTS
@@ -531,20 +667,19 @@ export const db = {
     }
     const client = adminClient();
     if (!client) return [];
-    const { data, error } = await client.from('subjects').select('*').order('name');
-    if (error) { console.error('[db.getSubjects] error:', error); return []; }
-    return data || [];
+    return _subjectsCache.getOrLoad('all', 300_000, async () => {
+      const { data, error } = await client.from('subjects').select('*').order('name');
+      if (error) { console.error('[db.getSubjects] error:', error); return []; }
+      return data || [];
+    });
   },
 
   async getSubjectBySlug(slug: string): Promise<Subject | null> {
     if (isInMockMode()) {
       return mockSubjects.find(s => s.slug === slug) || null;
     }
-    const client = adminClient();
-    if (!client) return null;
-    const { data, error } = await client.from('subjects').select('*').eq('slug', slug).single();
-    if (error) return null;
-    return data;
+    const subjects = await this.getSubjects();
+    return subjects.find(s => s.slug === slug) || null;
   },
 
 
@@ -608,12 +743,18 @@ export const db = {
     }
     // Use admin client to bypass RLS for server-side reads (auth.uid() is null in SSR)
     const client = adminClient()!;
-    let query = client.from('exams').select('*, subject:subjects(*)').order('created_at', { ascending: false });
-    if (subjectId) query = query.eq('subject_id', subjectId);
-    if (createdBy) query = query.eq('created_by', createdBy);
-    const { data, error } = await query;
-    if (error) { console.error('[db.getExams] error:', error); throw error; }
-    return data || [];
+    const load = async () => {
+      let query = client.from('exams').select('*, subject:subjects(*)').order('created_at', { ascending: false });
+      if (subjectId) query = query.eq('subject_id', subjectId);
+      if (createdBy) query = query.eq('created_by', createdBy);
+      const { data, error } = await query;
+      if (error) { console.error('[db.getExams] error:', error); throw error; }
+      return data || [];
+    };
+    if (!createdBy) {
+      return _examsCache.getOrLoad(`sub:${subjectId || 'all'}`, 30_000, load);
+    }
+    return load();
   },
 
   async getExamBySlug(slug: string): Promise<(Exam & { subject?: Subject }) | null> {
@@ -622,13 +763,15 @@ export const db = {
       if (!exam) return null;
       return { ...exam, subject: mockSubjects.find(s => s.id === exam.subject_id) };
     }
-    const client = adminClient()!;
-    // Try by slug first, then fall back to id for backward compat with UUID URLs
-    const { data: bySlug } = await client.from('exams').select('*, subject:subjects(*)').eq('slug', slug).single();
-    if (bySlug) return bySlug;
-    // Fallback: try as UUID id (for old links)
-    const { data: byId } = await client.from('exams').select('*, subject:subjects(*)').eq('id', slug).single();
-    return byId || null;
+    return _examBySlugCache.getOrLoad(slug, 45_000, async () => {
+      const client = adminClient()!;
+      // Try by slug first, then fall back to id for backward compat with UUID URLs
+      const { data: bySlug } = await client.from('exams').select('*, subject:subjects(*)').eq('slug', slug).single();
+      if (bySlug) return bySlug;
+      // Fallback: try as UUID id (for old links)
+      const { data: byId } = await client.from('exams').select('*, subject:subjects(*)').eq('id', slug).single();
+      return byId || null;
+    });
   },
 
   async getExamById(id: string): Promise<(Exam & { subject?: Subject }) | null> {
@@ -637,11 +780,13 @@ export const db = {
       if (!exam) return null;
       return { ...exam, subject: mockSubjects.find(s => s.id === exam.subject_id) };
     }
-    // Use admin client to bypass RLS for server-side reads
-    const client = adminClient()!;
-    const { data, error } = await client.from('exams').select('*, subject:subjects(*)').eq('id', id).single();
-    if (error) return null;
-    return data;
+    return _examByIdCache.getOrLoad(id, 45_000, async () => {
+      // Use admin client to bypass RLS for server-side reads
+      const client = adminClient()!;
+      const { data, error } = await client.from('exams').select('*, subject:subjects(*)').eq('id', id).single();
+      if (error) return null;
+      return data;
+    });
   },
 
 
@@ -784,7 +929,11 @@ export const db = {
         const { error: insError } = await _adminCl.from('exam_questions').insert(junctionRows);
         if (insError) { console.error('[db.createExam] exam_questions insert error:', insError); throw insError; }
       }
+      invalidateExamQuestionsCache(newExam.id);
     }
+    _examsCache.clear();
+    _examBySlugCache.clear();
+    _examByIdCache.clear();
     return newExam;
   },
 
@@ -825,8 +974,11 @@ export const db = {
         const { error: insError } = await _adminCl.from('exam_questions').insert(junctionRows);
         if (insError) throw insError;
       }
+      invalidateExamQuestionsCache(id);
     }
-
+    _examsCache.clear();
+    _examBySlugCache.clear();
+    _examByIdCache.delete(id);
     return updatedExam;
   },
 
@@ -942,8 +1094,11 @@ export const db = {
         const { error: junctionErr } = await _adminCl.from('exam_questions').insert(junctionRows);
         if (junctionErr) { console.error('[db.updateExamWithQuestions] exam_questions insert error:', junctionErr); throw junctionErr; }
       }
+      invalidateExamQuestionsCache(id);
     }
-
+    _examsCache.clear();
+    _examBySlugCache.clear();
+    _examByIdCache.delete(id);
     return updatedExam;
   },
 
@@ -961,6 +1116,10 @@ export const db = {
     // Delete exam (cascade handles exam_questions)
     const { error } = await _adminCl.from('exams').delete().eq('id', id);
     if (error) throw error;
+    invalidateExamQuestionsCache(id);
+    _examsCache.clear();
+    _examBySlugCache.clear();
+    _examByIdCache.delete(id);
   },
 
   // --------------------------------------------------------------------------
@@ -1036,6 +1195,12 @@ export const db = {
       }).filter((x): x is NonNullable<typeof x> => x != null);
     }
 
+    const now = Date.now();
+    const cached = _examQuestionsCache.get(examId);
+    if (cached && cached.expiresAt > now) {
+      return structuredClone(cached.data);
+    }
+
     const _adminCl = adminClient();
     if (!_adminCl) {
       console.warn('[db.getQuestionsByExamId] Admin client unavailable (missing SUPABASE_SERVICE_ROLE_KEY?), falling back to anon client — RLS may block SSR reads.');
@@ -1059,7 +1224,7 @@ export const db = {
       throw jError;
     }
 
-    return (junctionRows || []).map((row: any) => {
+    const result = (junctionRows || []).map((row: any) => {
       const q = row.questions;
       if (!q) return null;
       const mapped = mapDbQuestionToAppQuestion(q);
@@ -1068,6 +1233,13 @@ export const db = {
       mapped.phan = row.phan;
       return mapped;
     }).filter((x): x is NonNullable<typeof x> => x != null);
+
+    if (_examQuestionsCache.size >= 50) {
+      const firstKey = _examQuestionsCache.keys().next().value;
+      if (firstKey) _examQuestionsCache.delete(firstKey);
+    }
+    _examQuestionsCache.set(examId, { data: result, expiresAt: now + EXAM_QUESTIONS_CACHE_TTL_MS });
+    return structuredClone(result);
   },
 
   async getQuestionsPaginated(params: {
@@ -1582,6 +1754,7 @@ export const db = {
       .single();
     if (qError) throw qError;
 
+    invalidateExamQuestionsCache();
     return mapDbQuestionToAppQuestion(updatedQ);
   },
 
@@ -1594,6 +1767,7 @@ export const db = {
     const _adminCl = adminClient();
     const { error } = await _adminCl.from('questions').delete().eq('id', id);
     if (error) throw error;
+    invalidateExamQuestionsCache();
   },
 
   // --------------------------------------------------------------------------
@@ -1712,7 +1886,7 @@ export const db = {
     };
   },
 
-  async submitAttempt(attemptId: string, score: number, answersSubmitted: Record<string, any>, scoring?: { raw_score?: number | null; ability_score?: number | null; tab_switches?: number }): Promise<Attempt> {
+  async submitAttempt(attemptId: string, score: number, answersSubmitted: Record<string, any>, scoring?: { raw_score?: number | null; ability_score?: number | null; tab_switches?: number }, existingAnswers?: Record<string, any> | null): Promise<Attempt> {
     if (isInMockMode()) {
       const index = mockAttempts.findIndex(a => a.id === attemptId);
       if (index === -1) throw new Error('Attempt not found');
@@ -1739,17 +1913,21 @@ export const db = {
     // Use admin client to bypass RLS for server-side updates
     const _adminCl = adminClient();
     let oldAnswers: Record<string, any> = {};
-    try {
-      const { data: existing } = await _adminCl!
-        .from('attempts')
-        .select('answers_submitted')
-        .eq('id', attemptId)
-        .single();
-      if (existing?.answers_submitted && typeof existing.answers_submitted === 'object') {
-        oldAnswers = existing.answers_submitted as Record<string, any>;
+    if (existingAnswers !== undefined) {
+      oldAnswers = existingAnswers && typeof existingAnswers === 'object' ? existingAnswers : {};
+    } else {
+      try {
+        const { data: existing } = await _adminCl!
+          .from('attempts')
+          .select('answers_submitted')
+          .eq('id', attemptId)
+          .single();
+        if (existing?.answers_submitted && typeof existing.answers_submitted === 'object') {
+          oldAnswers = existing.answers_submitted as Record<string, any>;
+        }
+      } catch (e) {
+        console.warn('[db.submitAttempt] Could not fetch existing answers_submitted:', e);
       }
-    } catch (e) {
-      console.warn('[db.submitAttempt] Could not fetch existing answers_submitted:', e);
     }
 
     const tabSwitches = scoring?.tab_switches !== undefined ? scoring.tab_switches : (oldAnswers._tab_switches || 0);
@@ -1856,6 +2034,44 @@ export const db = {
     });
   },
 
+  async countStudentFinishedAttempts(
+    examId: string,
+    identity: { userId?: string | null; studentName?: string; studentClass?: string; studentSbd?: string }
+  ): Promise<number> {
+    const normSbd = (identity.studentSbd || '').trim().toLowerCase();
+    const normName = (identity.studentName || '').trim().toLowerCase();
+    const normClass = (identity.studentClass || '').trim().toLowerCase();
+
+    const matchesIdentity = (row: { user_id?: string | null; answers_submitted?: any }) => {
+      if (identity.userId && row.user_id === identity.userId) return true;
+      const ans = (row.answers_submitted || {}) as Record<string, any>;
+      const aSbd = String(ans._student_sbd || '').trim().toLowerCase();
+      const aClass = String(ans._student_class || '').trim().toLowerCase();
+      const aName = String(ans._student_name || '').trim().toLowerCase();
+      if (aSbd && aClass && aSbd === normSbd && aClass === normClass) return true;
+      if (aName && aClass && aName === normName && aClass === normClass) return true;
+      return false;
+    };
+
+    if (isInMockMode()) {
+      return mockAttempts.filter(a => a.exam_id === examId && a.finished_at !== null && matchesIdentity(a)).length;
+    }
+
+    const client = adminClient();
+    const { data, error } = await client
+      .from('attempts')
+      .select('user_id, answers_submitted')
+      .eq('exam_id', examId)
+      .not('finished_at', 'is', null);
+
+    if (error) {
+      console.error('[db.countStudentFinishedAttempts]', error);
+      return 0;
+    }
+
+    return (data || []).filter(matchesIdentity).length;
+  },
+
 
   // --------------------------------------------------------------------------
   // USER PROFILES
@@ -1888,6 +2104,28 @@ export const db = {
       return null;
     }
     return data;
+  },
+
+  async getUserNamesByIds(ids: string[]): Promise<Record<string, string>> {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return {};
+    if (isInMockMode()) {
+      const map: Record<string, string> = {};
+      mockUsers.forEach(u => {
+        if (uniqueIds.includes(u.id) && u.fullname) map[u.id] = u.fullname;
+      });
+      return map;
+    }
+    const key = [...uniqueIds].sort().join(',');
+    return _userNamesCache.getOrLoad(key, 300_000, async () => {
+      const client = adminClient();
+      if (!client) return {};
+      const { data, error } = await client.from('users').select('id, fullname').in('id', uniqueIds);
+      if (error || !data) return {};
+      const map: Record<string, string> = {};
+      data.forEach((u: any) => { if (u.fullname) map[u.id] = u.fullname; });
+      return map;
+    });
   },
 
   async updateUserProfile(id: string, updates: Partial<Omit<User, 'id' | 'email' | 'role' | 'created_at'>>): Promise<User> {
@@ -2127,65 +2365,71 @@ export const db = {
         teacher: mockUsers.find(u => u.id === c.created_by) ? { id: c.created_by!, fullname: mockUsers.find(u => u.id === c.created_by)!.fullname, avatar_url: mockUsers.find(u => u.id === c.created_by)!.avatar_url } : undefined,
       }));
     }
-    const client = adminClient()!;
-    let query = client
-      .from('courses')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (options?.publishedOnly) query = query.eq('is_published', true);
-    if (options?.createdBy) query = query.eq('created_by', options.createdBy);
-    if (options?.subjectId) query = query.eq('subject_id', options.subjectId);
-    const { data, error } = await query;
-    if (error) throw error;
-    const courses = data || [];
+    const loadCourses = async () => {
+      const client = adminClient()!;
+      let query = client
+        .from('courses')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (options?.publishedOnly) query = query.eq('is_published', true);
+      if (options?.createdBy) query = query.eq('created_by', options.createdBy);
+      if (options?.subjectId) query = query.eq('subject_id', options.subjectId);
+      const { data, error } = await query;
+      if (error) throw error;
+      const courses = data || [];
 
-    const courseIds = courses.map((c: any) => c.id);
+      const courseIds = courses.map((c: any) => c.id);
 
-    // Fetch subjects
-    const subjectIds = [...new Set(courses.map((c: any) => c.subject_id).filter(Boolean))];
-    let subjectsMap: Record<string, any> = {};
-    if (subjectIds.length > 0) {
-      const { data: subData } = await client.from('subjects').select('*').in('id', subjectIds);
-      if (subData) subjectsMap = Object.fromEntries(subData.map((s: any) => [s.id, s]));
-    }
+      // Fetch subjects from cached list
+      const allSubjects = await this.getSubjects();
+      const subjectsMap = Object.fromEntries(allSubjects.map(s => [s.id, s]));
 
-    // Fetch teacher info
-    const teacherIds = [...new Set(courses.map((c: any) => c.created_by).filter(Boolean))];
-    let teachersMap: Record<string, any> = {};
-    if (teacherIds.length > 0) {
-      const { data: teachers } = await client.from('users').select('id, fullname, avatar_url').in('id', teacherIds);
-      if (teachers) teachersMap = Object.fromEntries(teachers.map((t: any) => [t.id, t]));
-    }
+      // Fetch teacher info, lesson counts, and enrollment counts in parallel
+      const teacherIds = [...new Set(courses.map((c: any) => c.created_by).filter(Boolean))];
+      const [teachersRes, lessonsRes, enrollmentsRes] = await Promise.all([
+        teacherIds.length > 0
+          ? client.from('users').select('id, fullname, avatar_url').in('id', teacherIds)
+          : Promise.resolve({ data: [] }),
+        courseIds.length > 0
+          ? client.from('course_lessons').select('course_id').in('course_id', courseIds)
+          : Promise.resolve({ data: [] }),
+        courseIds.length > 0
+          ? client.from('course_enrollments').select('course_id').in('course_id', courseIds)
+          : Promise.resolve({ data: [] }),
+      ]);
 
-    // Fetch lesson counts
-    let lessonCountMap: Record<string, number> = {};
-    if (courseIds.length > 0) {
-      const { data: allLessons } = await client.from('course_lessons').select('course_id').in('course_id', courseIds);
-      if (allLessons) {
-        for (const l of allLessons) {
+      const teachersMap: Record<string, any> = {};
+      if (teachersRes.data) {
+        for (const t of teachersRes.data as any[]) teachersMap[t.id] = t;
+      }
+
+      const lessonCountMap: Record<string, number> = {};
+      if (lessonsRes.data) {
+        for (const l of lessonsRes.data as any[]) {
           lessonCountMap[l.course_id] = (lessonCountMap[l.course_id] || 0) + 1;
         }
       }
-    }
 
-    // Fetch enrollment counts
-    let enrollmentCountMap: Record<string, number> = {};
-    if (courseIds.length > 0) {
-      const { data: allEnrollments } = await client.from('course_enrollments').select('course_id').in('course_id', courseIds);
-      if (allEnrollments) {
-        for (const e of allEnrollments) {
+      const enrollmentCountMap: Record<string, number> = {};
+      if (enrollmentsRes.data) {
+        for (const e of enrollmentsRes.data as any[]) {
           enrollmentCountMap[e.course_id] = (enrollmentCountMap[e.course_id] || 0) + 1;
         }
       }
-    }
 
-    return courses.map((c: any) => ({
-      ...c,
-      subject: subjectsMap[c.subject_id] || undefined,
-      lessonCount: lessonCountMap[c.id] || 0,
-      enrollmentCount: enrollmentCountMap[c.id] || 0,
-      teacher: teachersMap[c.created_by] || undefined,
-    }));
+      return courses.map((c: any) => ({
+        ...c,
+        subject: subjectsMap[c.subject_id] || undefined,
+        lessonCount: lessonCountMap[c.id] || 0,
+        enrollmentCount: enrollmentCountMap[c.id] || 0,
+        teacher: teachersMap[c.created_by] || undefined,
+      }));
+    };
+
+    if (options?.publishedOnly && !options?.createdBy) {
+      return _coursesListCache.getOrLoad(`pub:${options?.subjectId || 'all'}`, 60_000, loadCourses);
+    }
+    return loadCourses();
   },
 
   async getCourseBySlug(slug: string): Promise<(Course & { subject?: Subject }) | null> {
@@ -2194,14 +2438,16 @@ export const db = {
       if (!course) return null;
       return { ...course, subject: mockSubjects.find(s => s.id === course.subject_id) };
     }
-    const client = adminClient()!;
-    const { data, error } = await client.from('courses').select('*').eq('slug', slug).single();
-    if (error) return null;
-    if (data?.subject_id) {
-      const { data: subData } = await client.from('subjects').select('*').eq('id', data.subject_id).single();
-      return { ...data, subject: subData || undefined };
-    }
-    return data;
+    return _courseBySlugCache.getOrLoad(slug, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client.from('courses').select('*').eq('slug', slug).single();
+      if (error) return null;
+      if (data?.subject_id) {
+        const subjects = await this.getSubjects();
+        return { ...data, subject: subjects.find(s => s.id === data.subject_id) || undefined };
+      }
+      return data;
+    });
   },
 
   async getCourseById(id: string): Promise<(Course & { subject?: Subject }) | null> {
@@ -2210,14 +2456,16 @@ export const db = {
       if (!course) return null;
       return { ...course, subject: mockSubjects.find(s => s.id === course.subject_id) };
     }
-    const client = adminClient()!;
-    const { data, error } = await client.from('courses').select('*').eq('id', id).single();
-    if (error) return null;
-    if (data?.subject_id) {
-      const { data: subData } = await client.from('subjects').select('*').eq('id', data.subject_id).single();
-      return { ...data, subject: subData || undefined };
-    }
-    return data;
+    return _courseByIdCache.getOrLoad(id, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client.from('courses').select('*').eq('id', id).single();
+      if (error) return null;
+      if (data?.subject_id) {
+        const subjects = await this.getSubjects();
+        return { ...data, subject: subjects.find(s => s.id === data.subject_id) || undefined };
+      }
+      return data;
+    });
   },
 
   async createCourse(course: Omit<Course, 'id' | 'created_at'>): Promise<Course> {
@@ -2229,6 +2477,7 @@ export const db = {
     const _adminCl = adminClient();
     const { data, error } = await _adminCl.from('courses').insert([course]).select().single();
     if (error) throw error;
+    invalidateCourseCaches(data?.id);
     return data;
   },
 
@@ -2242,6 +2491,7 @@ export const db = {
     const _adminCl = adminClient();
     const { data, error } = await _adminCl.from('courses').update(updates).eq('id', id).select().single();
     if (error) throw error;
+    invalidateCourseCaches(id);
     return data;
   },
 
@@ -2254,6 +2504,7 @@ export const db = {
     const _adminCl = adminClient();
     const { error } = await _adminCl.from('courses').delete().eq('id', id);
     if (error) throw error;
+    invalidateCourseCaches(id);
   },
 
   // --------------------------------------------------------------------------
@@ -2265,22 +2516,26 @@ export const db = {
         .filter(l => l.course_id === courseId)
         .sort((a, b) => a.order_index - b.order_index);
     }
-    const client = adminClient()!;
-    const { data, error } = await client
-      .from('course_lessons')
-      .select('*')
-      .eq('course_id', courseId)
-      .order('order_index');
-    if (error) throw error;
-    return data || [];
+    return _courseLessonsCache.getOrLoad(courseId, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client
+        .from('course_lessons')
+        .select('*')
+        .eq('course_id', courseId)
+        .order('order_index');
+      if (error) throw error;
+      return data || [];
+    });
   },
 
   async getCourseLessonById(id: string): Promise<CourseLesson | null> {
     if (isInMockMode()) return mockCourseLessons.find(l => l.id === id) || null;
-    const client = adminClient()!;
-    const { data, error } = await client.from('course_lessons').select('*').eq('id', id).single();
-    if (error) return null;
-    return data;
+    return _courseLessonByIdCache.getOrLoad(id, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client.from('course_lessons').select('*').eq('id', id).single();
+      if (error) return null;
+      return data;
+    });
   },
 
   async createCourseLesson(lesson: Omit<CourseLesson, 'id' | 'created_at'>): Promise<CourseLesson> {
@@ -2292,6 +2547,7 @@ export const db = {
     const _adminCl = adminClient();
     const { data, error } = await _adminCl.from('course_lessons').insert([lesson]).select().single();
     if (error) throw error;
+    invalidateLessonCaches(data?.id, lesson.course_id);
     return data;
   },
 
@@ -2327,6 +2583,7 @@ export const db = {
       p_questions: questions,
     });
     if (error) throw error;
+    invalidateLessonCaches((data as CourseLesson)?.id, lesson.course_id);
     return data as CourseLesson;
   },
 
@@ -2340,6 +2597,7 @@ export const db = {
     const _adminCl = adminClient();
     const { data, error } = await _adminCl.from('course_lessons').update(updates).eq('id', id).select().single();
     if (error) throw error;
+    invalidateLessonCaches(id, data?.course_id);
     return data;
   },
 
@@ -2351,6 +2609,7 @@ export const db = {
     const _adminCl = adminClient();
     const { error } = await _adminCl.from('course_lessons').delete().eq('id', id);
     if (error) throw error;
+    invalidateLessonCaches(id);
   },
 
   // --------------------------------------------------------------------------
@@ -2414,6 +2673,8 @@ export const db = {
       .upsert({ course_id: courseId, user_id: userId }, { onConflict: 'course_id,user_id' })
       .select().single();
     if (error) throw error;
+    _enrollmentCache.set(`${courseId}:${userId}`, true, 60_000);
+    _coursesListCache.clear();
     return data;
   },
 
@@ -2452,14 +2713,16 @@ export const db = {
 
   async isUserEnrolled(courseId: string, userId: string): Promise<boolean> {
     if (isInMockMode()) return mockEnrollments.some(e => e.course_id === courseId && e.user_id === userId);
-    const client = adminClient()!;
-    const { data } = await client
-      .from('course_enrollments')
-      .select('id')
-      .eq('course_id', courseId)
-      .eq('user_id', userId)
-      .maybeSingle();
-    return !!data;
+    return _enrollmentCache.getOrLoad(`${courseId}:${userId}`, 60_000, async () => {
+      const client = adminClient()!;
+      const { data } = await client
+        .from('course_enrollments')
+        .select('id')
+        .eq('course_id', courseId)
+        .eq('user_id', userId)
+        .maybeSingle();
+      return !!data;
+    });
   },
 
   async markLessonComplete(lessonId: string, userId: string): Promise<LessonProgress> {
@@ -2502,20 +2765,27 @@ export const db = {
     return data;
   },
 
-  async getLessonProgress(userId: string, courseId?: string): Promise<LessonProgress[]> {
+  async getLessonProgress(userId: string, courseId?: string, lessonIds?: string[]): Promise<LessonProgress[]> {
     if (isInMockMode()) {
       let progress = mockLessonProgress.filter(p => p.user_id === userId);
-      if (courseId) {
-        const lessonIds = mockCourseLessons.filter(l => l.course_id === courseId).map(l => l.id);
+      if (lessonIds) {
         progress = progress.filter(p => lessonIds.includes(p.lesson_id));
+      } else if (courseId) {
+        const ids = mockCourseLessons.filter(l => l.course_id === courseId).map(l => l.id);
+        progress = progress.filter(p => ids.includes(p.lesson_id));
       }
       return progress;
     }
+    if (lessonIds && lessonIds.length === 0) return [];
     const client = adminClient()!;
     let query = client.from('lesson_progress').select('*').eq('user_id', userId);
-    if (courseId) {
-      const { data: lessons } = await client.from('course_lessons').select('id').eq('course_id', courseId);
-      if (lessons) query = query.in('lesson_id', lessons.map((l: any) => l.id));
+    if (lessonIds) {
+      query = query.in('lesson_id', lessonIds);
+    } else if (courseId) {
+      const lessons = await this.getCourseLessons(courseId);
+      const ids = lessons.map(l => l.id);
+      if (ids.length === 0) return [];
+      query = query.in('lesson_id', ids);
     }
     const { data, error } = await query;
     if (error) throw error;
@@ -2527,11 +2797,40 @@ export const db = {
       return mockReviewQuestions.filter(question => question.lesson_id === lessonId)
         .sort((a, b) => a.order_index - b.order_index);
     }
-    const client = adminClient()!;
-    const { data, error } = await client.from('course_lesson_review_questions')
-      .select('*').eq('lesson_id', lessonId).order('order_index');
-    if (error) throw error;
-    return (data || []).map((row: any) => ({ ...row, options: Array.isArray(row.options) ? row.options : JSON.parse(row.options || '[]'), points: Number(row.points) }));
+    return _reviewQuestionsCache.getOrLoad(lessonId, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client.from('course_lesson_review_questions')
+        .select('*').eq('lesson_id', lessonId).order('order_index');
+      if (error) throw error;
+      return (data || []).map((row: any) => ({ ...row, options: Array.isArray(row.options) ? row.options : JSON.parse(row.options || '[]'), points: Number(row.points) }));
+    });
+  },
+
+  async getLessonReviewQuestionCounts(lessonIds: string[]): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    if (lessonIds.length === 0) return counts;
+    if (isInMockMode()) {
+      const idSet = new Set(lessonIds);
+      for (const q of mockReviewQuestions) {
+        if (idSet.has(q.lesson_id)) counts[q.lesson_id] = (counts[q.lesson_id] || 0) + 1;
+      }
+      return counts;
+    }
+    const uniqueSorted = [...new Set(lessonIds)].sort();
+    const key = uniqueSorted.join(',');
+    return _reviewQuestionCountsCache.getOrLoad(key, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client
+        .from('course_lesson_review_questions')
+        .select('lesson_id')
+        .in('lesson_id', uniqueSorted);
+      if (error) throw error;
+      const result: Record<string, number> = {};
+      for (const row of (data || []) as Array<{ lesson_id: string }>) {
+        result[row.lesson_id] = (result[row.lesson_id] || 0) + 1;
+      }
+      return result;
+    });
   },
 
   async getLessonReviewAttempts(lessonId: string, userId: string): Promise<CourseLessonReviewAttempt[]> {
@@ -2674,8 +2973,8 @@ export const db = {
     return data as LessonProgress;
   },
 
-  async getUserCourseInsights(userId: string, courseId: string): Promise<UserCourseInsights> {
-    const lessonProgress = await this.getLessonProgress(userId, courseId);
+  async getUserCourseInsights(userId: string, courseId: string, lessonIds?: string[]): Promise<UserCourseInsights> {
+    const lessonProgress = await this.getLessonProgress(userId, courseId, lessonIds);
     let skills: LearnerSkillMastery[] = [];
 
     if (!isInMockMode()) {
@@ -2953,15 +3252,17 @@ export const db = {
         .filter(q => q.lesson_id === lessonId)
         .sort((a, b) => a.order_index - b.order_index || a.timestamp_sec - b.timestamp_sec);
     }
-    const client = adminClient()!;
-    const { data, error } = await client
-      .from('course_lesson_quizzes')
-      .select('*')
-      .eq('lesson_id', lessonId)
-      .order('order_index')
-      .order('timestamp_sec');
-    if (error) throw error;
-    return (data || []).map((q: any) => ({ ...q, options: Array.isArray(q.options) ? q.options : JSON.parse(q.options || '[]') }));
+    return _videoQuizzesCache.getOrLoad(lessonId, 60_000, async () => {
+      const client = adminClient()!;
+      const { data, error } = await client
+        .from('course_lesson_quizzes')
+        .select('*')
+        .eq('lesson_id', lessonId)
+        .order('order_index')
+        .order('timestamp_sec');
+      if (error) throw error;
+      return (data || []).map((q: any) => ({ ...q, options: Array.isArray(q.options) ? q.options : JSON.parse(q.options || '[]') }));
+    });
   },
 
   async getVideoQuizById(id: string): Promise<CourseLessonQuiz | null> {
@@ -2985,6 +3286,7 @@ export const db = {
       .insert([{ ...quiz, options: JSON.stringify(quiz.options) }])
       .select().single();
     if (error) throw error;
+    _videoQuizzesCache.delete(quiz.lesson_id);
     return { ...data, options: Array.isArray(data.options) ? data.options : JSON.parse(data.options || '[]') };
   },
 
@@ -3002,6 +3304,8 @@ export const db = {
       .from('course_lesson_quizzes')
       .update(payload).eq('id', id).select().single();
     if (error) throw error;
+    if (data?.lesson_id) _videoQuizzesCache.delete(data.lesson_id);
+    else _videoQuizzesCache.clear();
     return { ...data, options: Array.isArray(data.options) ? data.options : JSON.parse(data.options || '[]') };
   },
 
@@ -3013,6 +3317,7 @@ export const db = {
     const client = adminClient()!;
     const { error } = await client.from('course_lesson_quizzes').delete().eq('id', id);
     if (error) throw error;
+    _videoQuizzesCache.clear();
   },
 
   async saveVideoQuizResponse(response: Omit<VideoQuizResponse, 'id' | 'answered_at'>): Promise<VideoQuizResponse> {
@@ -3579,23 +3884,26 @@ export const db = {
     }
     const client = adminClient();
     if (!client) return [];
-    const { data, error } = await client
-      .from('forum_categories').select('*').order('order_index');
-    if (error) {
-      forumWarn('getForumCategories', error);
-      if (forumDevFallback()) {
-        return mockForumCategories.map(c => ({
-          ...c,
-          thread_count: mockForumThreads.filter(t => t.category_id === c.id).length,
-        }));
+    return _forumCategoriesCache.getOrLoad('all', 30_000, async () => {
+      const [{ data, error }, { data: threads }] = await Promise.all([
+        client.from('forum_categories').select('*').order('order_index'),
+        client.from('forum_threads').select('category_id'),
+      ]);
+      if (error) {
+        forumWarn('getForumCategories', error);
+        if (forumDevFallback()) {
+          return mockForumCategories.map(c => ({
+            ...c,
+            thread_count: mockForumThreads.filter(t => t.category_id === c.id).length,
+          }));
+        }
+        return [];
       }
-      return [];
-    }
-    const categories = (data || []) as ForumCategory[];
-    const { data: threads } = await client.from('forum_threads').select('category_id');
-    const counts = new Map<string, number>();
-    (threads || []).forEach((t: any) => counts.set(t.category_id, (counts.get(t.category_id) || 0) + 1));
-    return categories.map(c => ({ ...c, thread_count: counts.get(c.id) || 0 }));
+      const categories = (data || []) as ForumCategory[];
+      const counts = new Map<string, number>();
+      (threads || []).forEach((t: any) => counts.set(t.category_id, (counts.get(t.category_id) || 0) + 1));
+      return categories.map(c => ({ ...c, thread_count: counts.get(c.id) || 0 }));
+    });
   },
 
   async getForumCategoryBySlug(slug: string): Promise<ForumCategory | null> {
@@ -3634,6 +3942,7 @@ export const db = {
       is_active: data.is_active ?? true,
     }).select().single();
     if (error) throw new Error(error.message);
+    invalidateForumReadCaches();
     return row as ForumCategory;
   },
 
@@ -3651,6 +3960,7 @@ export const db = {
     if (!client) throw new Error('Không có kết nối DB.');
     const { data: row, error } = await client.from('forum_categories').update(data).eq('id', id).select().single();
     if (error) throw new Error(error.message);
+    invalidateForumReadCaches();
     return row as ForumCategory;
   },
 
@@ -3664,6 +3974,7 @@ export const db = {
     if (!client) throw new Error('Không có kết nối DB.');
     const { error } = await client.from('forum_categories').delete().eq('id', id);
     if (error) throw new Error(error.message);
+    invalidateForumReadCaches();
   },
 
   async getForumThreads(query: ForumThreadQuery = {}): Promise<ForumThread[]> {
@@ -3675,29 +3986,38 @@ export const db = {
     let threads: ForumThread[] = [];
     let categories: ForumCategory[] = [];
     let authors: Map<string, ForumAuthor> = new Map();
+    let usedMock = isInMockMode();
 
-    if (isInMockMode()) {
+    if (usedMock) {
       threads = mockForumThreads;
       categories = mockForumCategories;
       authors = mockForumAuthorMap();
     } else {
       const client = adminClient();
       if (!client) return [];
-      const [threadsRes, categoriesRes, usersRes] = await Promise.all([
-        client.from('forum_threads').select('*').order('created_at', { ascending: false }),
-        client.from('forum_categories').select('*'),
-        client.from('users').select('id, fullname, avatar_url, role'),
+      const [rawThreads, cats] = await Promise.all([
+        _forumThreadsRawCache.getOrLoad('all', 20_000, async () => {
+          const { data, error } = await client
+            .from('forum_threads')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (error) {
+            forumWarn('getForumThreads', error);
+            throw error;
+          }
+          return (data || []) as ForumThread[];
+        }).catch(() => null),
+        this.getForumCategories(),
       ]);
-      if (threadsRes.error) {
-        forumWarn('getForumThreads', threadsRes.error);
+      if (rawThreads === null) {
         if (!forumDevFallback()) return [];
+        usedMock = true;
         threads = mockForumThreads;
         categories = mockForumCategories;
         authors = mockForumAuthorMap();
       } else {
-        threads = (threadsRes.data || []) as ForumThread[];
-        categories = (categoriesRes.data || []) as ForumCategory[];
-        authors = forumAuthorMap((usersRes.data || []) as User[]);
+        threads = rawThreads;
+        categories = cats;
       }
     }
 
@@ -3714,10 +4034,91 @@ export const db = {
       .filter(t => !keyword ||
         t.title.toLowerCase().includes(keyword) ||
         t.body.toLowerCase().includes(keyword) ||
-        (t.tags || []).some(x => x.toLowerCase().includes(keyword)))
-      .map(t => decorateForumThread(t, categories, authors));
+        (t.tags || []).some(x => x.toLowerCase().includes(keyword)));
 
-    return sortForumThreads(filtered, sort).slice(offset, offset + limit);
+    const sliced = sortForumThreads(filtered, sort).slice(offset, offset + limit);
+
+    if (!usedMock) {
+      const client = adminClient();
+      if (client) {
+        const authorIds = sliced.filter(t => !t.is_anonymous && t.author_id).map(t => t.author_id);
+        authors = await fetchForumAuthorsByIds(client, authorIds);
+      }
+    }
+
+    return sliced.map(t => decorateForumThread(t, categories, authors));
+  },
+
+  async getForumThreadsByIds(ids: string[]): Promise<ForumThread[]> {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return [];
+    if (isInMockMode()) {
+      const authors = mockForumAuthorMap();
+      return mockForumThreads
+        .filter(t => uniqueIds.includes(t.id))
+        .map(t => decorateForumThread(t, mockForumCategories, authors));
+    }
+    const client = adminClient();
+    if (!client) return [];
+    const [{ data, error }, categories] = await Promise.all([
+      client.from('forum_threads').select('*').in('id', uniqueIds),
+      this.getForumCategories(),
+    ]);
+    if (error || !data) {
+      if (error) forumWarn('getForumThreadsByIds', error);
+      return [];
+    }
+    const rows = data as ForumThread[];
+    const authorIds = rows.filter(t => !t.is_anonymous && t.author_id).map(t => t.author_id);
+    const authors = await fetchForumAuthorsByIds(client, authorIds);
+    return rows.map(t => decorateForumThread(t, categories, authors));
+  },
+
+  async getForumThreadActivity(id: string): Promise<{
+    id: string;
+    reply_count: number;
+    last_activity_at: string;
+    status: string;
+    accepted_post_id: string | null;
+  } | null> {
+    if (!id) return null;
+    if (isInMockMode()) {
+      const thread = mockForumThreads.find(t => t.id === id);
+      if (!thread) return null;
+      return {
+        id: thread.id,
+        reply_count: thread.reply_count ?? 0,
+        last_activity_at: thread.last_activity_at,
+        status: thread.status,
+        accepted_post_id: thread.accepted_post_id ?? null,
+      };
+    }
+    const client = adminClient();
+    if (!client) return null;
+    return _forumActivityCache.getOrLoad(id, 10_000, async () => {
+      const { data, error } = await client
+        .from('forum_threads')
+        .select('id, reply_count, last_activity_at, status, accepted_post_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (error || !data) {
+        if (error) forumWarn('getForumThreadActivity', error);
+        if (forumDevFallback()) {
+          const mock = mockForumThreads.find(t => t.id === id);
+          if (mock) {
+            return {
+              id: mock.id,
+              reply_count: mock.reply_count ?? 0,
+              last_activity_at: mock.last_activity_at,
+              status: mock.status,
+              accepted_post_id: mock.accepted_post_id ?? null,
+            };
+          }
+        }
+        return null;
+      }
+      return data as any;
+    });
   },
 
   async getForumThreadById(id: string): Promise<ForumThread | null> {
@@ -3738,10 +4139,10 @@ export const db = {
     }
     const client = adminClient();
     if (!client) return null;
-    const [threadRes, categoriesRes, usersRes] = await Promise.all([
+    const [threadRes, categories, postsRes] = await Promise.all([
       client.from('forum_threads').select('*').eq('id', id).maybeSingle(),
-      client.from('forum_categories').select('*'),
-      client.from('users').select('id, fullname, avatar_url, role'),
+      this.getForumCategories(),
+      client.from('forum_posts').select('*').eq('thread_id', id).is('deleted_at', null).order('created_at'),
     ]);
     if (threadRes.error || !threadRes.data) {
       if (threadRes.error) forumWarn('getForumThreadById', threadRes.error);
@@ -3753,13 +4154,17 @@ export const db = {
       }
       return null;
     }
-    const authors = forumAuthorMap((usersRes.data || []) as User[]);
-    const thread = decorateForumThread(threadRes.data as ForumThread, (categoriesRes.data || []) as ForumCategory[], authors);
-    const { data: posts } = await client
-      .from('forum_posts').select('*').eq('thread_id', id).is('deleted_at', null).order('created_at');
+    const rawThread = threadRes.data as ForumThread;
+    const rawPosts = (postsRes.data || []) as ForumPost[];
+    const authorIds = [
+      rawThread.is_anonymous ? '' : rawThread.author_id,
+      ...rawPosts.map(p => p.author_id),
+    ];
+    const authors = await fetchForumAuthorsByIds(client, authorIds);
+    const thread = decorateForumThread(rawThread, categories, authors);
     return {
       ...thread,
-      posts: ((posts || []) as ForumPost[]).map(p => decorateForumPost(p, authors)),
+      posts: rawPosts.map(p => decorateForumPost(p, authors)),
     };
   },
 
@@ -3824,6 +4229,7 @@ export const db = {
       if (forumDevFallback()) return makeMockThread();
       throw error;
     }
+    invalidateForumReadCaches(data.id);
     return this.getForumThreadById(data.id) as Promise<ForumThread>;
   },
 
@@ -3886,6 +4292,8 @@ export const db = {
       }
     }
     const author = await this.getUserById(input.authorId);
+    invalidateForumReadCaches(input.threadId);
+    _forumUnreadCache.clear();
     return decorateForumPost(data as ForumPost, author ? forumAuthorMap([author]) : new Map());
   },
 
@@ -3926,8 +4334,10 @@ export const db = {
           user_id: post.author_id, type: 'answer',
           payload: { thread_id: threadId, thread_title: threadInfo.title, post_id: postId },
         }]);
+        _forumUnreadCache.delete(post.author_id);
       }
     }
+    invalidateForumReadCaches(threadId);
     return this.getForumThreadById(threadId);
   },
 
@@ -3961,22 +4371,24 @@ export const db = {
 
     const client = adminClient();
     if (!client) return { threads: 0, replies: 0, members: 0, solved: 0 };
-    const [threadsRes, postsRes, usersRes, solvedRes] = await Promise.all([
-      client.from('forum_threads').select('id', { count: 'exact', head: true }),
-      client.from('forum_posts').select('id', { count: 'exact', head: true }).is('deleted_at', null),
-      client.from('users').select('id', { count: 'exact', head: true }),
-      client.from('forum_threads').select('id', { count: 'exact', head: true }).eq('status', 'solved'),
-    ]);
-    if (threadsRes.error) {
-      forumWarn('getForumStats', threadsRes.error);
-      if (forumDevFallback()) return mockStats();
-    }
-    return {
-      threads: threadsRes.count || 0,
-      replies: postsRes.count || 0,
-      members: usersRes.count || 0,
-      solved: solvedRes.count || 0,
-    };
+    return _forumStatsCache.getOrLoad('stats', 30_000, async () => {
+      const [threadsRes, postsRes, usersRes, solvedRes] = await Promise.all([
+        client.from('forum_threads').select('id', { count: 'exact', head: true }),
+        client.from('forum_posts').select('id', { count: 'exact', head: true }).is('deleted_at', null),
+        client.from('users').select('id', { count: 'exact', head: true }),
+        client.from('forum_threads').select('id', { count: 'exact', head: true }).eq('status', 'solved'),
+      ]);
+      if (threadsRes.error) {
+        forumWarn('getForumStats', threadsRes.error);
+        if (forumDevFallback()) return mockStats();
+      }
+      return {
+        threads: threadsRes.count || 0,
+        replies: postsRes.count || 0,
+        members: usersRes.count || 0,
+        solved: solvedRes.count || 0,
+      };
+    });
   },
 
   // --------------------------------------------------------------------------
@@ -4048,10 +4460,15 @@ export const db = {
   },
 
   /** Trang chi tiết dùng: posts đã có số lượng cảm xúc + lựa chọn của người xem. */
-  async getDecoratedForumPosts(threadId: string, viewerId: string | null): Promise<ForumPost[]> {
-    const thread = await this.getForumThreadById(threadId);
-    const reactions = await this.getForumThreadReactions(threadId);
-    return decorateForumPostsWithReactions(thread?.posts || [], reactions, viewerId);
+  async getDecoratedForumPosts(
+    threadId: string,
+    viewerId: string | null,
+    existingPosts?: ForumPost[],
+    existingReactions?: ForumReaction[],
+  ): Promise<ForumPost[]> {
+    const posts = existingPosts ?? (await this.getForumThreadById(threadId))?.posts ?? [];
+    const reactions = existingReactions ?? await this.getForumThreadReactions(threadId);
+    return decorateForumPostsWithReactions(posts, reactions, viewerId);
   },
 
   async toggleForumReaction(input: {
@@ -4189,11 +4606,13 @@ export const db = {
     if (isInMockMode()) return mockForumNotifications.filter(n => n.user_id === userId && !n.read_at).length;
     const client = adminClient();
     if (!client) return 0;
-    const { count, error } = await client
-      .from('forum_notifications').select('id', { count: 'exact', head: true })
-      .eq('user_id', userId).is('read_at', null);
-    if (error) { forumWarn('getUnreadForumNotificationCount', error); return 0; }
-    return count || 0;
+    return _forumUnreadCache.getOrLoad(userId, 30_000, async () => {
+      const { count, error } = await client
+        .from('forum_notifications').select('id', { count: 'exact', head: true })
+        .eq('user_id', userId).is('read_at', null);
+      if (error) { forumWarn('getUnreadForumNotificationCount', error); return 0; }
+      return count || 0;
+    });
   },
 
   async markForumNotificationRead(notificationId: string, userId: string): Promise<void> {
@@ -4207,6 +4626,7 @@ export const db = {
     await client.from('forum_notifications')
       .update({ read_at: new Date().toISOString() })
       .eq('id', notificationId).eq('user_id', userId);
+    _forumUnreadCache.delete(userId);
   },
 
   async markAllForumNotificationsRead(userId: string): Promise<void> {
@@ -4220,6 +4640,7 @@ export const db = {
     await client.from('forum_notifications')
       .update({ read_at: new Date().toISOString() })
       .eq('user_id', userId).is('read_at', null);
+    _forumUnreadCache.delete(userId);
   },
 
   // --------------------------------------------------------------------------
@@ -4358,6 +4779,7 @@ export const db = {
       ...patch, updated_at: new Date().toISOString(),
     }).eq('id', threadId);
     if (error) throw error;
+    invalidateForumReadCaches(threadId);
     return this.getForumThreadById(threadId);
   },
 
@@ -4400,20 +4822,22 @@ export const db = {
     }
     const client = adminClient();
     if (!client) return [];
-    const { data, error } = await client
-      .from('forum_user_stats').select('*').order('reputation', { ascending: false }).limit(limit);
-    if (error) {
-      forumWarn('getForumLeaderboard', error);
-      if (forumDevFallback()) {
-        return mockForumUserStats()
-          .sort((a, b) => b.reputation - a.reputation)
-          .slice(0, limit);
+    return _forumLeaderboardCache.getOrLoad(String(limit), 60_000, async () => {
+      const { data, error } = await client
+        .from('forum_user_stats').select('*').order('reputation', { ascending: false }).limit(limit);
+      if (error) {
+        forumWarn('getForumLeaderboard', error);
+        if (forumDevFallback()) {
+          return mockForumUserStats()
+            .sort((a, b) => b.reputation - a.reputation)
+            .slice(0, limit);
+        }
+        return [];
       }
-      return [];
-    }
-    const usersRes = await client.from('users').select('id, fullname, avatar_url, role');
-    const authors = forumAuthorMap((usersRes.data || []) as User[]);
-    return ((data || []) as ForumUserStat[]).map(s => ({ ...s, user: authors.get(s.user_id) || null }));
+      const rows = (data || []) as ForumUserStat[];
+      const authors = await fetchForumAuthorsByIds(client, rows.map(s => s.user_id));
+      return rows.map(s => ({ ...s, user: authors.get(s.user_id) || null }));
+    });
   },
 
   // --------------------------------------------------------------------------
@@ -4449,8 +4873,8 @@ export const db = {
       .map(item => item.thread);
   },
 
-  async getRelatedForumThreads(threadId: string, limit = 5): Promise<ForumThread[]> {
-    const thread = await this.getForumThreadById(threadId);
+  async getRelatedForumThreads(threadId: string, limit = 5, existingThread?: ForumThread | null): Promise<ForumThread[]> {
+    const thread = existingThread ?? await this.getForumThreadById(threadId);
     if (!thread) return [];
     const text = `${thread.title} ${(thread.tags || []).join(' ')}`;
     const related = await this.searchForumThreadsByText(text, {
@@ -4474,7 +4898,9 @@ export const db = {
         const thread = mockForumThreads.find(t => t.id === threadId);
         if (thread) thread.summary = summary.slice(0, 600);
       }
+      return;
     }
+    _forumThreadsRawCache.clear();
   },
 
   /** Giáo viên chuyển thread (kèm đáp án được chọn) thành câu hỏi tự luận trong ngân hàng đề. */
@@ -4607,18 +5033,24 @@ export const roomStore = {
     }]).select().single();
 
     if (error) { console.error('[roomStore.createRoom] error:', error); throw error; }
-    return data as ExamRoom;
+    const created = data as ExamRoom;
+    _roomByCodeCache.set(created.code.toUpperCase(), created, 5_000);
+    _roomByIdCache.set(created.id, created, 5_000);
+    return created;
   },
 
   async getRoomByCode(code: string): Promise<ExamRoom | null> {
+    const normalized = code.toUpperCase();
     if (isInMockMode()) {
-      return _examRooms.find(r => r.code === code.toUpperCase()) ?? null;
+      return _examRooms.find(r => r.code === normalized) ?? null;
     }
     const client = adminClient();
     if (!client) return null;
-    const { data, error } = await client.from('exam_rooms').select('*').eq('code', code.toUpperCase()).single();
-    if (error) return null;
-    return data as ExamRoom;
+    return _roomByCodeCache.getOrLoad(normalized, 5_000, async () => {
+      const { data, error } = await client.from('exam_rooms').select('*').eq('code', normalized).single();
+      if (error) return null;
+      return data as ExamRoom;
+    });
   },
 
   async getRoomById(id: string): Promise<ExamRoom | null> {
@@ -4627,9 +5059,11 @@ export const roomStore = {
     }
     const client = adminClient();
     if (!client) return null;
-    const { data, error } = await client.from('exam_rooms').select('*').eq('id', id).single();
-    if (error) return null;
-    return data as ExamRoom;
+    return _roomByIdCache.getOrLoad(id, 5_000, async () => {
+      const { data, error } = await client.from('exam_rooms').select('*').eq('id', id).single();
+      if (error) return null;
+      return data as ExamRoom;
+    });
   },
 
   async getTeacherRooms(teacherId: string): Promise<ExamRoom[]> {
@@ -4658,7 +5092,10 @@ export const roomStore = {
     const { data, error } = await client.from('exam_rooms')
       .update({ status: 'active' }).eq('id', roomId).select().single();
     if (error) { console.error('[roomStore.activateRoom] error:', error); return null; }
-    return data as ExamRoom;
+    const updated = data as ExamRoom;
+    _roomByIdCache.set(roomId, updated, 5_000);
+    _roomByCodeCache.set(updated.code.toUpperCase(), updated, 5_000);
+    return updated;
   },
 
   async closeRoom(roomId: string): Promise<ExamRoom | null> {
@@ -4676,7 +5113,10 @@ export const roomStore = {
       .update({ status: 'closed', closed_at: new Date().toISOString() })
       .eq('id', roomId).select().single();
     if (error) { console.error('[roomStore.closeRoom] error:', error); return null; }
-    return data as ExamRoom;
+    const updated = data as ExamRoom;
+    _roomByIdCache.set(roomId, updated, 5_000);
+    _roomByCodeCache.set(updated.code.toUpperCase(), updated, 5_000);
+    return updated;
   },
 
   // ── Participant operations ──────────────────────────────────────────────────
@@ -4719,6 +5159,7 @@ export const roomStore = {
       answered_count: 0,
     }]).select().single();
     if (error) { console.error('[roomStore.joinRoom] error:', error); throw error; }
+    _roomParticipantsCache.delete(roomId);
     return data as RoomParticipant;
   },
 
@@ -4741,10 +5182,12 @@ export const roomStore = {
     }
     const client = adminClient();
     if (!client) return [];
-    const { data, error } = await client.from('room_participants').select('*')
-      .eq('room_id', roomId).order('joined_at', { ascending: true });
-    if (error) { console.error('[roomStore.getParticipants] error:', error); return []; }
-    return (data || []) as RoomParticipant[];
+    return _roomParticipantsCache.getOrLoad(roomId, 3_000, async () => {
+      const { data, error } = await client.from('room_participants').select('*')
+        .eq('room_id', roomId).order('joined_at', { ascending: true });
+      if (error) { console.error('[roomStore.getParticipants] error:', error); return []; }
+      return (data || []) as RoomParticipant[];
+    });
   },
 
   async updateProgress(participantId: string, answeredCount: number): Promise<RoomParticipant | null> {
@@ -4761,7 +5204,9 @@ export const roomStore = {
       .eq('id', participantId).is('submitted_at', null)
       .select().single();
     if (error) { console.error('[roomStore.updateProgress] error:', error); return null; }
-    return data as RoomParticipant;
+    const updated = data as RoomParticipant;
+    if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
+    return updated;
   },
 
   async submitParticipant(participantId: string, score: number, answeredCount: number): Promise<RoomParticipant | null> {
@@ -4784,7 +5229,9 @@ export const roomStore = {
       })
       .eq('id', participantId).select().single();
     if (error) { console.error('[roomStore.submitParticipant] error:', error); return null; }
-    return data as RoomParticipant;
+    const updated = data as RoomParticipant;
+    if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
+    return updated;
   },
 };
 

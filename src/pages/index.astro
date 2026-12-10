@@ -9,18 +9,25 @@ import { forumNumber, forumRelativeTime } from '../lib/forum-format';
 
 export const prerender = false;
 
-const [subjects, rawLessons, exams, courses, users, forumCategories, latestForumThreads, forumStats] = await Promise.all([
+if (Astro.locals.user) {
+  return Astro.redirect('/dashboard');
+}
+
+const [subjects, rawLessons, exams, courses, forumCategories, latestForumThreads, forumStats] = await Promise.all([
   db.getSubjects(),
   getCollection('lessons'),
   db.getExams(),
   db.getCourses({ publishedOnly: true }),
-  db.getUsers(),
   db.getForumCategories(),
   db.getForumThreads({ sort: 'latest', limit: 6 }),
   db.getForumStats(),
 ]);
-const teacherMap: Record<string, string> = {};
-users.forEach(u => { if (u.fullname) teacherMap[u.id] = u.fullname; });
+
+const featuredCreatorIds = exams
+  .slice(0, 6)
+  .map(e => e.created_by)
+  .filter((id): id is string => Boolean(id));
+const teacherMap = await db.getUserNamesByIds(featuredCreatorIds);
 if (isMockMode) {
   teacherMap['mock-user-teacher'] = teacherMap['mock-user-teacher'] || 'Trần Thị Giáo Viên';
   teacherMap['mock-user-admin'] = teacherMap['mock-user-admin'] || 'Lê Hoàng Admin';
@@ -55,17 +62,19 @@ const [examQuestionCounts, examAttemptCounts] = await Promise.all([
 
 
 // ── JSON-LD Structured Data ──────────────────────────────────────────────────
-const siteUrl = 'https://lms.lop12.com/';
+const originUrl = (Astro.site?.origin || import.meta.env.SITE || 'https://lop12.com').replace(/\/+$/, '');
+const basePath = (import.meta.env.BASE_URL || '').replace(/\/+$/, '');
+const siteUrl = `${originUrl}${basePath}`;
 
 const organizationSchema = {
   '@context': 'https://schema.org',
   '@type': 'EducationalOrganization',
   name: 'Lớp 12 LMS',
-  url: siteUrl,
+  url: `${siteUrl}/`,
   logo: `${siteUrl}/favicon.svg`,
   description: 'Cổng luyện thi THPT Quốc gia trực tuyến cho học sinh lớp 12. Bài giảng lý thuyết, đề thi trắc nghiệm và trợ lý AI 24/7.',
   sameAs: [
-    `${siteUrl}`,
+    `${siteUrl}/`,
   ],
   knowsAbout: subjects.map(s => s.name),
 };

@@ -11,7 +11,10 @@ export const GET: APIRoute = ({ params }) => {
   }
 
   return new Response(JSON.stringify(poll), {
-    headers: { 'Content-Type': 'application/json' }
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'public, max-age=2, s-maxage=3, stale-while-revalidate=5',
+    }
   });
 };
 

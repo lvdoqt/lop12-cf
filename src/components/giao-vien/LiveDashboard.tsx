@@ -33,14 +33,20 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
 
   const containerRef = useRef<HTMLDivElement>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const syncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef(false);
+  const lastFetchedAtRef = useRef<number>(Date.now());
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
   const addEvent = useCallback((text: string, type: 'join' | 'submit' | 'progress') => {
     const time = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     setRecentEvents(prev => [{ id: Math.random().toString(), text, time, type }, ...prev.slice(0, 19)]);
   }, []);
 
-  // ── Sync via API (polling & fallback) ──────────────────────────────────────
+  // ── Sync via API (polling & fallback, single-flight guarded) ───────────────
   const fetchParticipants = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const res = await fetch(withBase(`/api/rooms/${room.code}/participants`));
       if (res.ok) {
@@ -51,9 +57,21 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
         if (data.room) {
           setRoom(prev => ({ ...prev, status: data.room.status }));
         }
+        lastFetchedAtRef.current = Date.now();
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      inFlightRef.current = false;
+    }
   }, [room.code]);
+
+  const scheduleParticipantsSync = useCallback(() => {
+    if (syncDebounceRef.current) return;
+    syncDebounceRef.current = setTimeout(() => {
+      syncDebounceRef.current = null;
+      fetchParticipants();
+    }, 2500);
+  }, [fetchParticipants]);
 
   // ── Supabase Realtime Subscription ─────────────────────────────────────────
   useEffect(() => {
@@ -62,6 +80,7 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
     const channel = supabase.channel(`room:${room.code}`, {
       config: { broadcast: { self: false } },
     });
+    channelRef.current = channel;
 
     channel
       .on('broadcast', { event: 'joined' }, (payload) => {
@@ -115,26 +134,53 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
           setRoom(prev => ({ ...prev, status }));
         }
       })
-      // Postgres changes fallback if replication is enabled
+      // Postgres changes fallback (debounced 2.5s to coalesce 100-student bursts)
       .on(
         'postgres_changes' as any,
         { event: '*', schema: 'public', table: 'room_participants', filter: `room_id=eq.${room.id}` },
         () => {
-          fetchParticipants();
+          scheduleParticipantsSync();
         }
       )
       .subscribe((status) => {
         setIsRealtimeConnected(status === 'SUBSCRIBED');
       });
 
-    // Fallback polling every 8s
-    pollTimerRef.current = setInterval(fetchParticipants, 8000);
-
     return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      if (syncDebounceRef.current) {
+        clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
+      }
+      channelRef.current = null;
       channel.unsubscribe();
     };
-  }, [room.code, room.id, fetchParticipants, addEvent]);
+  }, [room.code, room.id, scheduleParticipantsSync, addEvent]);
+
+  // ── Adaptive fallback polling (stops when closed or tab hidden) ──────────
+  useEffect(() => {
+    if (room.status === 'closed') return;
+
+    const intervalMs = isRealtimeConnected ? 25000 : 10000;
+    pollTimerRef.current = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      fetchParticipants();
+    }, intervalMs);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAtRef.current >= 5000) {
+        fetchParticipants();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [room.status, isRealtimeConnected, fetchParticipants]);
 
   // ── Actions ───────────────────────────────────────────────────────────────
   async function handleActivateRoom() {
@@ -148,9 +194,8 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
       if (res.ok) {
         const data = await res.json();
         setRoom(data.room);
-        // Broadcast to all students in room
-        const channel = supabase.channel(`room:${room.code}`);
-        channel.send({
+        // Broadcast to all students in room via existing subscribed channel
+        channelRef.current?.send({
           type: 'broadcast',
           event: 'room_status',
           payload: { status: 'active' },
@@ -169,9 +214,8 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
       if (res.ok) {
         const data = await res.json();
         setRoom(data.room);
-        // Broadcast close
-        const channel = supabase.channel(`room:${room.code}`);
-        channel.send({
+        // Broadcast close via existing subscribed channel
+        channelRef.current?.send({
           type: 'broadcast',
           event: 'room_status',
           payload: { status: 'closed' },

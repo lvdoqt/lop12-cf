@@ -55,9 +55,13 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inFlightRef = useRef(false);
+  const lastFetchedAtRef = useRef<number>(Date.now());
 
-  // Poll participants when watching a room
+  // Poll participants when watching a room (12s, skips hidden tabs & overlapping requests)
   const pollParticipants = useCallback(async (room: ExamRoom) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const res = await fetch(withBase(`/api/rooms/${room.code}/participants`));
       if (res.ok) {
@@ -67,17 +71,32 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
         if (data.room) {
           setActiveRoom(prev => prev ? { ...prev, status: data.room.status } : prev);
         }
+        lastFetchedAtRef.current = Date.now();
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      inFlightRef.current = false;
+    }
   }, []);
 
   useEffect(() => {
-    if (activeRoom && activeRoom.status !== 'closed') {
+    if (!activeRoom || activeRoom.status === 'closed') return;
+    pollParticipants(activeRoom);
+    pollRef.current = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       pollParticipants(activeRoom);
-      pollRef.current = setInterval(() => pollParticipants(activeRoom), 4000);
-    }
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [activeRoom?.id, activeRoom?.status]);
+    }, 12000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAtRef.current >= 5000) {
+        pollParticipants(activeRoom);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeRoom?.id, activeRoom?.status, pollParticipants]);
 
   async function createRoom() {
     if (!selectedExamId) { setError('Vui lòng chọn đề thi'); return; }
@@ -245,7 +264,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
         <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
             <h3 className="font-bold text-gray-900 dark:text-white">Danh sách học sinh</h3>
-            <span className="text-xs text-gray-400 dark:text-slate-500">Tự động cập nhật 4s</span>
+            <span className="text-xs text-gray-400 dark:text-slate-500">Tự động cập nhật 12s</span>
           </div>
           {participants.length === 0 ? (
             <div className="py-16 text-center text-gray-400 dark:text-slate-500">

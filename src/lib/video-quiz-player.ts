@@ -2,15 +2,16 @@ import { renderMathInContainer } from './markdown';
 import type { CourseLessonQuiz } from '../types';
 
 type ClientQuiz = Omit<CourseLessonQuiz, 'answer' | 'explanation'>;
+type QuizStats = Record<string, { attempts: number; wrongAttempts: number }>;
 type Config = {
   ytId: string | null;
   clientQuizzes: ClientQuiz[];
   lessonId: string;
   isEnrolled: boolean;
   initialVideoPosition: number;
+  initialQuizStats?: QuizStats;
   baseUrl: string;
 };
-type QuizStats = Record<string, { attempts: number; wrongAttempts: number }>;
 
 function guestId() {
   let id: string | null = null;
@@ -56,7 +57,7 @@ export function initVideoQuizPlayer(config: Config) {
   const orders = quizzes.map(shuffledOptions);
   const learnerId = guestId();
   const passed = new Set<string>(); // Deliberately reset for every page load/viewing.
-  let stats: QuizStats = {};
+  let stats: QuizStats = config.initialQuizStats ? { ...config.initialQuizStats } : {};
   let current = -1;
   let opened = false;
   let started = false;
@@ -86,7 +87,7 @@ export function initVideoQuizPlayer(config: Config) {
   };
 
   // Statistics never unlock playback or delay timestamp checks.
-  if (quizzes.length) {
+  if (quizzes.length && !config.initialQuizStats) {
     const params = new URLSearchParams({ lessonId: config.lessonId, guestId: learnerId });
     fetch(`${config.baseUrl}/api/courses/video-quiz-state?${params}`, { cache: 'no-store' })
       .then(async response => {

@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
 import { isMockModeForEnv } from '../../../lib/supabase';
+import { deleteCachedAuthUser } from '../../../lib/auth-cache';
 
 export const prerender = false;
 
@@ -47,6 +48,7 @@ export const POST: APIRoute = async ({ request, cookies, locals }) => {
 };
 
 export const DELETE: APIRoute = async ({ cookies }) => {
+  deleteCachedAuthUser(cookies.get('sb-access-token')?.value);
   const cookieOpts = getCookieOptions(0);
   // Set maxAge=0 to expire immediately
   const deleteOpts = { ...cookieOpts, maxAge: 0, expires: new Date(0) };

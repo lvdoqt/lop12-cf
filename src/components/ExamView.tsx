@@ -3,6 +3,7 @@ import QuestionCard from './QuestionCard';
 import ReadListQuestion from './ReadListQuestion';
 import type { Question, Answer } from '../types';
 import { withBase } from '../lib/base';
+import { submitAttemptWithRetry } from '../lib/examSubmit';
 
 interface ExamViewProps {
   exam: {
@@ -142,6 +143,31 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
   const lastAwayTimeRef = useRef(0);
   const isSubmittingRef = useRef(false);
 
+  // Khôi phục bản nháp bài làm từ localStorage (chỉ cho bài thi tính điểm)
+  useEffect(() => {
+    if (practiceMode) return;
+    try {
+      const raw = localStorage.getItem(`exam_draft_${attempt.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          setAnswers(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [attempt.id, practiceMode]);
+
+  useEffect(() => {
+    if (practiceMode || Object.keys(answers).length === 0) return;
+    try {
+      localStorage.setItem(`exam_draft_${attempt.id}`, JSON.stringify(answers));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [answers, attempt.id, practiceMode]);
+
   const classified = useMemo(() => {
     let currentIndex = 1;
     const withIndex = questions.map((q) => {
@@ -279,23 +305,28 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
       return;
     }
 
-    try {
-      const res = await fetch(withBase('/api/attempts'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ attemptId: attempt.id, answers, tabSwitches: tabSwitchesRef.current }),
-      });
+    // Khi hết giờ hoặc vi phạm rời tab, rải đều request trong 0–3.5s để tránh dồn 100+ máy cùng 1 giây
+    if (auto) {
+      const jitterMs = Math.floor(Math.random() * 3500);
+      await new Promise((resolve) => setTimeout(resolve, jitterMs));
+    }
 
-      if (res.ok) {
-        isSubmittingRef.current = true;
-        window.location.href = withBase(`/exams/${exam.slug}/result/${attempt.id}`);
-      } else {
-        const data = await res.json().catch(() => null);
-        setError(data?.message || 'Có lỗi xảy ra khi nộp bài. Vui lòng thử lại.');
-        setSubmitting(false);
+    const result = await submitAttemptWithRetry({
+      attemptId: attempt.id,
+      answers,
+      tabSwitches: tabSwitchesRef.current,
+    });
+
+    if (result.ok) {
+      try {
+        localStorage.removeItem(`exam_draft_${attempt.id}`);
+      } catch {
+        // ignore storage errors
       }
-    } catch {
-      setError('Lỗi kết nối mạng, vui lòng thử lại.');
+      isSubmittingRef.current = true;
+      window.location.href = withBase(`/exams/${exam.slug}/result/${attempt.id}`);
+    } else {
+      setError(result.message || 'Có lỗi xảy ra khi nộp bài. Vui lòng thử lại.');
       setSubmitting(false);
     }
   }, [submitting, attempt.id, exam.slug, answers, practiceMode, startedAt]);

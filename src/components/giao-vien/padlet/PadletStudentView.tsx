@@ -127,7 +127,7 @@ export const PadletStudentView: React.FC<PadletStudentViewProps> = ({ board: ini
     } catch (e) {}
   }, []);
 
-  // Auto-refresh poll every 15s (pauses when tab is hidden)
+  // Auto-refresh poll every ~30-35s with jitter (pauses when tab is hidden)
   useEffect(() => {
     let inFlight = false;
     let lastFetchedAt = Date.now();
@@ -149,12 +149,12 @@ export const PadletStudentView: React.FC<PadletStudentViewProps> = ({ board: ini
     };
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 5000) {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 15000) {
         fetchLatest();
       }
     };
 
-    const timer = setInterval(fetchLatest, 15000);
+    const timer = setInterval(fetchLatest, 30000 + Math.floor(Math.random() * 5000));
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearInterval(timer);

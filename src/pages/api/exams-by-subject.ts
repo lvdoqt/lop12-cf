@@ -30,7 +30,8 @@ export const GET: APIRoute = async ({ url }) => {
     return new Response(JSON.stringify({ exams }), {
       status: 200,
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=3600',
       }
     });
   } catch (err: any) {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { withBase } from '../../lib/base';
 import { PadletRichContent } from '../giao-vien/padlet/PadletRichContent';
 
@@ -9,6 +9,15 @@ interface PollVoterProps {
 export default function PollVoter({ initialPoll }: PollVoterProps) {
   const [voted, setVoted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!initialPoll?.code) return;
+    try {
+      if (localStorage.getItem(`poll_voted_${initialPoll.code}`) === '1') {
+        setVoted(true);
+      }
+    } catch (_) {}
+  }, [initialPoll?.code]);
 
   if (!initialPoll || initialPoll.status !== 'active') {
     return (
@@ -23,14 +32,27 @@ export default function PollVoter({ initialPoll }: PollVoterProps) {
   }
 
   const handleVote = async (optionId: string) => {
+    if (submitting || voted) return;
     setSubmitting(true);
     try {
-      const res = await fetch(withBase(`/api/polls/${initialPoll.code}/vote`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ optionId })
-      });
-      if (res.ok) {
+      let res: Response | null = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          res = await fetch(withBase(`/api/polls/${initialPoll.code}/vote`), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ optionId })
+          });
+          if (res.ok || (res.status !== 429 && res.status < 500)) break;
+        } catch (err) {
+          if (attempt === 2) throw err;
+        }
+        if (attempt < 2) {
+          await new Promise(resolve => setTimeout(resolve, 500 + Math.floor(Math.random() * 700)));
+        }
+      }
+      if (res?.ok) {
+        try { localStorage.setItem(`poll_voted_${initialPoll.code}`, '1'); } catch (_) {}
         setVoted(true);
       } else {
         alert('Khảo sát đã đóng hoặc có lỗi xảy ra.');

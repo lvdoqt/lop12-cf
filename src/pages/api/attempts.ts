@@ -29,10 +29,10 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
     // Security: Chặn nộp đè bài thi đã kết thúc
     if (attempt.finished_at || attempt.score !== null) {
-      return new Response(JSON.stringify({ error: 'Bài thi này đã được nộp trước đó' }), { status: 400 });
+      return new Response(JSON.stringify({ error: 'Bài thi này đã được nộp trước đó', alreadySubmitted: true }), { status: 400 });
     }
 
-    const exam = await db.getExamById(attempt.exam_id);
+    const exam = attempt.exam || (await db.getExamById(attempt.exam_id));
     if (!exam) {
       return new Response(JSON.stringify({ error: 'Exam not found' }), { status: 404 });
     }
@@ -205,7 +205,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
       attemptId,
       score,
       answers,
-      scoringPayload
+      scoringPayload,
+      (attempt.answers_submitted as Record<string, any>) || {}
     );
 
     return new Response(JSON.stringify({

@@ -26,5 +26,11 @@ export const GET: APIRoute = async ({ params }) => {
       exam_duration: room.exam_duration,
       status: room.status,
     }
-  }), { status: 200 });
+  }), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'public, max-age=3, s-maxage=5, stale-while-revalidate=10',
+    }
+  });
 };

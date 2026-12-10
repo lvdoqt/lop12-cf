@@ -15,6 +15,7 @@ if (!course || !course.is_published) return Astro.redirect('/khoa-hoc');
 
 const lessons = await db.getCourseLessons(course.id);
 const publishedLessons = lessons.filter(l => l.is_published);
+const publishedLessonIds = publishedLessons.map(l => l.id);
 const currentLesson = publishedLessons.find(l => l.id === lessonId);
 
 if (!currentLesson) return Astro.redirect(`/khoa-hoc/${slug}`);
@@ -32,22 +33,29 @@ const nextLesson = currentIndex < publishedLessons.length - 1 ? publishedLessons
 // Convert markdown to HTML
 const htmlContent = currentLesson.content ? marked.parse(currentLesson.content) : '';
 
-// Get progress
-const progress = user ? await db.getLessonProgress(user.id, course.id) : [];
+// Fetch independent SSR data in parallel
+const [progress, rawVideoQuizzes, reviewQuestions, reviewAttempts] = await Promise.all([
+  user ? db.getLessonProgress(user.id, course.id, publishedLessonIds) : Promise.resolve([]),
+  db.getVideoQuizzes(lessonId),
+  db.getLessonReviewQuestions(lessonId),
+  user && isEnrolled ? db.getLessonReviewAttempts(lessonId, user.id) : Promise.resolve([]),
+]);
+
 const completedIds = new Set(progress.filter(p => p.completed).map(p => p.lesson_id));
 const isCompleted = completedIds.has(lessonId);
 const currentProgress = progress.find(p => p.lesson_id === lessonId);
 const initialVideoPosition = Number(currentProgress?.video_position_seconds || 0);
 
 // Video quizzes for this lesson
-const videoQuizzes = (await db.getVideoQuizzes(lessonId))
+const videoQuizzes = [...rawVideoQuizzes]
   .sort((a, b) => a.timestamp_sec - b.timestamp_sec || a.order_index - b.order_index);
 // Send quizzes to client WITHOUT correct answers
 const clientQuizzes = videoQuizzes.map(({ answer: _a, explanation: _e, ...q }) => q);
 
-// Independent end-of-lesson review quiz (separate from interactive video quizzes).
-const reviewQuestions = await db.getLessonReviewQuestions(lessonId);
-const reviewAttempts = user && isEnrolled ? await db.getLessonReviewAttempts(lessonId, user.id) : [];
+const initialQuizStats = user && videoQuizzes.length > 0
+  ? await db.getVideoQuizAttemptStats(lessonId, user.id)
+  : undefined;
+
 const bestReviewScore = reviewAttempts.length ? Math.max(...reviewAttempts.map(attempt => attempt.score)) : null;
 
 // Extract YouTube IDs from watch, short, embed, live and youtu.be URLs.
@@ -419,7 +427,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 </script>
 
 <!-- Learning telemetry: active study time, video coverage and resume position. -->
-<script is:inline define:vars={{ lessonId, isEnrolled, baseUrl }}>
+<script is:inline define:vars={{ lessonId, isEnrolled, baseUrl, initialVideoPosition }}>
   if (isEnrolled) {
     const BASE = baseUrl;
     const sessionId = crypto.randomUUID();
@@ -429,6 +437,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
     let videoPositionSeconds = 0;
     let videoDurationSeconds = 0;
     let lastVideoPosition = null;
+    let lastFlushedVideoPosition = Number(initialVideoPosition || 0);
     let sending = false;
 
     window.addEventListener('lms-video-tick', (event) => {
@@ -450,7 +459,8 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
     }, 1000);
 
     async function flush(keepalive = false) {
-      if (sending || (activeSeconds <= 0 && watchedSeconds <= 0 && videoPositionSeconds <= 0)) return;
+      const positionChanged = videoPositionSeconds > 0 && videoPositionSeconds !== lastFlushedVideoPosition;
+      if (sending || (activeSeconds <= 0 && watchedSeconds <= 0 && !positionChanged)) return;
       sending = true;
       const payload = {
         lessonId,
@@ -471,6 +481,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
         if (response.ok) {
           activeSeconds = 0;
           watchedSeconds = 0;
+          lastFlushedVideoPosition = videoPositionSeconds;
         }
       } catch (error) {
         console.warn('Không thể lưu tiến độ học:', error);
@@ -480,12 +491,10 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
     }
 
     window.__lmsFlush = flush;
-    fetch(`${BASE}/api/courses/progress`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lessonId, action: 'start', sessionId }),
-    }).catch(() => {});
-    setInterval(() => flush(), 15000);
+    const heartbeatMs = 55000 + Math.floor(Math.random() * 5000);
+    setInterval(() => {
+      if (document.visibilityState === 'visible') flush();
+    }, heartbeatMs);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden' && !window.__lmsCompleting) flush(true);
     });
@@ -496,7 +505,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 </script>
 
 <!-- Interactive video quizzes run for enrolled learners and free-lesson guests. -->
-<script is:inline id="video-quiz-config" type="application/json" set:html={JSON.stringify({ ytId, clientQuizzes, lessonId, isEnrolled, initialVideoPosition, baseUrl }).replace(/</g, '\\u003c')} />
+<script is:inline id="video-quiz-config" type="application/json" set:html={JSON.stringify({ ytId, clientQuizzes, lessonId, isEnrolled, initialVideoPosition, initialQuizStats, baseUrl }).replace(/</g, '\\u003c')} />
 <script>
   import { initVideoQuizPlayer } from '../../../lib/video-quiz-player';
   const config = document.getElementById('video-quiz-config');

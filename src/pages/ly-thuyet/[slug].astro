@@ -51,7 +51,9 @@ const getSubjectColor = (slug: string) => {
 const color = getSubjectColor(subject.slug);
 
 // ── JSON-LD Course Schema ─────────────────────────────────────────────────────────────────
-const siteUrl = 'https://lms.lop12.com';
+const originUrl = (Astro.site?.origin || import.meta.env.SITE || 'https://lop12.com').replace(/\/+$/, '');
+const basePath = (import.meta.env.BASE_URL || '').replace(/\/+$/, '');
+const siteUrl = `${originUrl}${basePath}`;
 
 // Mô tả chi tiết theo từng môn học
 const subjectDescriptions: Record<string, string> = {

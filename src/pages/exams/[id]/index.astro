@@ -73,20 +73,12 @@ if (Astro.request.method === 'POST') {
       } else {
         // Check max_attempts per student / SBD if configured
         if (maxAttempts !== null && !isStaff) {
-          const finishedAttempts = await db.getAttemptsByExamId(exam.id);
-          const normSbd = studentSbd.toLowerCase();
-          const normName = studentName.toLowerCase();
-          const normClass = studentClass.toLowerCase();
-
-          const usedCount = finishedAttempts.filter(att => {
-            if (user?.id && att.user_id === user.id) return true;
-            const aSbd = (att.student_sbd || '').trim().toLowerCase();
-            const aClass = (att.student_class || '').trim().toLowerCase();
-            const aName = (att.student_name || '').trim().toLowerCase();
-            if (aSbd && aClass && aSbd === normSbd && aClass === normClass) return true;
-            if (aName && aClass && aName === normName && aClass === normClass) return true;
-            return false;
-          }).length;
+          const usedCount = await db.countStudentFinishedAttempts(exam.id, {
+            userId: user?.id,
+            studentName,
+            studentClass,
+            studentSbd,
+          });
 
           if (usedCount >= maxAttempts) {
             errorMessage = `Bạn đã hoàn thành đủ số lượt làm bài cho phép của đề thi này (${usedCount}/${maxAttempts} lượt).`;

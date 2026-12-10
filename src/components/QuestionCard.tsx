@@ -163,6 +163,12 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
 
   const [selection, setSelection] = useState<any>(getInitialSelection());
 
+  useEffect(() => {
+    if (selectedAnswer !== undefined) {
+      setSelection(getInitialSelection());
+    }
+  }, [selectedAnswer]);
+
   const handleSingleChoice = useCallback((answerId: string) => {
     setSelection(answerId);
     onAnswer(question.id, answerId);

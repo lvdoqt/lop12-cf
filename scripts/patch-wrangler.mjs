@@ -2,6 +2,11 @@ import { readFileSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
+if ((process.env.DEPLOY_TARGET || 'cloudflare').toLowerCase() === 'vercel') {
+  console.log('✓ Skipping patch-wrangler for Vercel build.');
+  process.exit(0);
+}
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const wranglerPath = join(__dirname, '..', 'dist', 'server', 'wrangler.json');
 

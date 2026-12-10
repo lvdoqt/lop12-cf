@@ -5,6 +5,7 @@ import ReadListQuestion from './ReadListQuestion';
 import MatchingQuestion from './MatchingQuestion';
 import ClozeTextQuestion from './ClozeTextQuestion';
 import { withBase } from '../lib/base';
+import { submitAttemptWithRetry } from '../lib/examSubmit';
 
 type Q = Question & { answers: Answer[] };
 type Props = { exam: { slug: string; title: string; duration: number }; attempt: { id: string }; questions: Q[]; initialSeconds: number; practiceMode?: boolean; startedAt?: string };
@@ -41,6 +42,31 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
   const lastAwayTimeRef = useRef(0);
   const submitRef = useRef<() => void>(() => undefined);
   const isSubmittingRef = useRef(false);
+
+  // Khôi phục bản nháp bài làm từ localStorage (chỉ cho bài thi tính điểm)
+  useEffect(() => {
+    if (practiceMode) return;
+    try {
+      const raw = localStorage.getItem(`exam_draft_${attempt.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          setAnswers(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [attempt.id, practiceMode]);
+
+  useEffect(() => {
+    if (practiceMode || Object.keys(answers).length === 0) return;
+    try {
+      localStorage.setItem(`exam_draft_${attempt.id}`, JSON.stringify(answers));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [answers, attempt.id, practiceMode]);
   const indexed = useMemo(() => {
     let current = 1;
     return questions.map(q => {
@@ -61,7 +87,7 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
 
   const setAnswer = useCallback((id: string, value: any) => setAnswers(a => ({ ...a, [id]: value })), []);
   const setSubAnswer = useCallback((id: string, i: number, value: string) => setAnswers(a => ({ ...a, [id]: { ...(typeof a[id] === 'object' && !Array.isArray(a[id]) ? a[id] as object : {}), [i]: value } })), []);
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (auto = false) => {
     if (submitting) return;
     setSubmitting(true); setConfirm(false); setError('');
     if (practiceMode) {
@@ -85,19 +111,33 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
       form.submit();
       return;
     }
-    try {
-      const res = await fetch(withBase('/api/attempts'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ attemptId: attempt.id, answers, tabSwitches: tabSwitchesRef.current })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.message || data.error || 'Không thể nộp bài.');
+
+    // Khi hết giờ hoặc vi phạm rời tab, rải đều request trong 0–3.5s để tránh dồn 100+ máy cùng 1 giây
+    if (auto) {
+      const jitterMs = Math.floor(Math.random() * 3500);
+      await new Promise((resolve) => setTimeout(resolve, jitterMs));
+    }
+
+    const result = await submitAttemptWithRetry({
+      attemptId: attempt.id,
+      answers,
+      tabSwitches: tabSwitchesRef.current,
+    });
+
+    if (result.ok) {
+      try {
+        localStorage.removeItem(`exam_draft_${attempt.id}`);
+      } catch {
+        // ignore storage errors
+      }
       isSubmittingRef.current = true;
       location.href = withBase(`/exams/${exam.slug}/result/${attempt.id}`);
-    } catch (e: any) { setError(e.message); setSubmitting(false); }
+    } else {
+      setError(result.message || 'Không thể nộp bài.');
+      setSubmitting(false);
+    }
   }, [answers, attempt.id, exam.slug, submitting, practiceMode, startedAt]);
-  submitRef.current = submit;
+  submitRef.current = () => submit(true);
 
   // Giám sát chuyển tab / rời cửa sổ (chỉ bật ở chế độ Đề thi lấy điểm)
   useEffect(() => {
@@ -190,7 +230,7 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
         <button onClick={() => setConfirm(true)} disabled={submitting} className="w-full rounded-lg bg-[#075985] px-4 py-3 text-sm font-bold text-white hover:bg-sky-800 disabled:opacity-60">{submitting ? 'Đang nộp bài…' : 'NỘP BÀI'}</button>
       </aside>
     </main>
-    {confirm && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"><h2 className="text-lg font-bold">Xác nhận nộp bài?</h2><p className="mt-2 text-sm text-slate-600">Bạn đã hoàn thành {answered}/{totalItems} câu. Sau khi nộp sẽ không thể sửa đáp án.</p><div className="mt-5 flex justify-end gap-3"><button onClick={() => setConfirm(false)} className="rounded-lg border px-4 py-2 text-sm font-bold">Làm tiếp</button><button onClick={submit} className="rounded-lg bg-sky-800 px-4 py-2 text-sm font-bold text-white">Xác nhận nộp</button></div></div></div>}
+    {confirm && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"><h2 className="text-lg font-bold">Xác nhận nộp bài?</h2><p className="mt-2 text-sm text-slate-600">Bạn đã hoàn thành {answered}/{totalItems} câu. Sau khi nộp sẽ không thể sửa đáp án.</p><div className="mt-5 flex justify-end gap-3"><button onClick={() => setConfirm(false)} className="rounded-lg border px-4 py-2 text-sm font-bold">Làm tiếp</button><button onClick={() => submit(false)} className="rounded-lg bg-sky-800 px-4 py-2 text-sm font-bold text-white">Xác nhận nộp</button></div></div></div>}
     {warningInfo && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
         <div className="bg-white rounded-3xl border-2 border-rose-500 shadow-2xl p-6 md:p-8 max-w-md w-full text-center space-y-4">
