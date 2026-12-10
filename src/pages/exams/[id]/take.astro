@@ -71,7 +71,7 @@ const prng = mulberry32(uuidToSeed(seedId));
 const questions = buildShuffledExam(allQuestions, prng, exam.settings);
 ---
 
-<Layout title={`${isPractice ? 'Luyện tập' : 'Đang làm bài'}: ${exam.title}`} showSidebar={false}>
+<Layout title={`${isPractice ? 'Luyện tập' : 'Đang làm bài'}: ${exam.title}`} showSidebar={false} examMode={true}>
   {exam.exam_type === 'vsat' ? (
     <VSatExamView client:load exam={{ slug: exam.slug, title: exam.title, duration: exam.duration }} attempt={{ id: seedId }} questions={questions} initialSeconds={remainingSeconds} practiceMode={isPractice} startedAt={startedAt} />
   ) : (

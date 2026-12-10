@@ -40,6 +40,7 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
   const isAwayRef = useRef(false);
   const lastAwayTimeRef = useRef(0);
   const submitRef = useRef<() => void>(() => undefined);
+  const isSubmittingRef = useRef(false);
   const indexed = useMemo(() => {
     let current = 1;
     return questions.map(q => {
@@ -80,6 +81,7 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
         form.appendChild(input);
       });
       document.body.appendChild(form);
+      isSubmittingRef.current = true;
       form.submit();
       return;
     }
@@ -91,6 +93,7 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || data.error || 'Không thể nộp bài.');
+      isSubmittingRef.current = true;
       location.href = withBase(`/exams/${exam.slug}/result/${attempt.id}`);
     } catch (e: any) { setError(e.message); setSubmitting(false); }
   }, [answers, attempt.id, exam.slug, submitting, practiceMode, startedAt]);
@@ -148,9 +151,19 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
 
   useEffect(() => { const t = setInterval(() => setTime(v => { if (v <= 1) { clearInterval(t); submitRef.current(); return 0; } return v - 1; }), 1000); return () => clearInterval(t); }, []);
 
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isSubmittingRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
+
   const mm = String(Math.floor(time / 60)).padStart(2, '0');
   const ss = String(time % 60).padStart(2, '0');
-  return <div className="min-h-screen bg-[#edf2f5] -mx-4 -my-6 md:-mx-8 md:-my-8">
+  return <div className="min-h-screen bg-[#edf2f5] -mx-2.5 -my-2 md:-mx-8 md:-my-8">
     <header className="sticky top-0 z-30 border-b border-slate-300 bg-white shadow-sm">
       <div className="mx-auto flex max-w-[1500px] items-center gap-4 px-4 py-3">
         <div className="grid h-10 w-10 place-items-center rounded-lg bg-[#075985] text-sm font-black text-white">V</div>
@@ -164,8 +177,8 @@ export default function VSatExamView({ exam, attempt, questions, initialSeconds,
         <div className={`rounded-lg border px-4 py-2 text-center ${time < 300 ? 'border-red-300 bg-red-50 text-red-700' : 'border-sky-200 bg-sky-50 text-sky-900'}`}><small className="block text-[9px] font-bold uppercase">Thời gian còn lại</small><b className="font-mono text-xl">{mm}:{ss}</b></div>
       </div>
     </header>
-    <main className="mx-auto grid max-w-[1500px] gap-5 p-4 lg:grid-cols-[minmax(0,1fr)_280px]">
-      <div className="space-y-5">
+    <main className="mx-auto grid max-w-[1500px] gap-5 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <div className="space-y-5 min-w-0">
         <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900"><b>Hướng dẫn:</b> Chọn câu ở bảng bên phải để di chuyển. Câu Đúng/Sai cần trả lời đủ mọi mệnh đề; câu Ghép cặp chọn một chữ cái cho từng ý. Bài tự nộp khi hết giờ.</div>
         {error && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">{error}</div>}
         {indexed.map(q => q.type === 'matching' ? <MatchingQuestion key={q.id} question={q} index={q.displayIndex} selected={answers[q.id] as Record<string,string>} onAnswer={setSubAnswer} /> : q.type === 'cloze_text' ? <ClozeTextQuestion key={q.id} question={q} index={q.displayIndex} selected={answers[q.id] as Record<string,string>} onAnswer={setSubAnswer} /> : q.type === 'read' ? <ReadListQuestion key={q.id} question={q} index={q.displayIndex} mode="take" selectedAnswers={answers[q.id] as Record<string,string>} onAnswer={setSubAnswer} /> : <QuestionCard key={q.id} question={q} index={q.displayIndex} mode="take" selectedAnswer={answers[q.id]} onAnswer={setAnswer} sectionKey={q.type === 'msq' ? 'msq' : q.type === 'sa' ? 'sa' : 'mcq'} />)}

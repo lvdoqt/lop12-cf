@@ -11,6 +11,7 @@ interface Props {
   description?: string;
   showSidebar?: boolean;
   hideUserMenu?: boolean;
+  examMode?: boolean;
   // SEO nâng cao
   ogImage?: string;
   ogType?: 'website' | 'article';
@@ -28,6 +29,7 @@ const {
   description = 'Hệ thống học tập và thi thử trắc nghiệm online dành cho học sinh lớp 12. Bài giảng lý thuyết, ngân hàng câu hỏi, đề thi thử THPT và trợ lý AI 24/7.',
   showSidebar = true,
   hideUserMenu = false,
+  examMode = false,
   ogImage = '/images/og-default.png',
   ogType = 'website',
   publishedTime,
@@ -111,7 +113,7 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
 ---
 
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" class={examMode ? 'exam-mode' : undefined}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -243,22 +245,133 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
 
   </head>
   
-  <body class="min-h-screen transition-colors duration-200">
+  <body class={`min-h-screen transition-colors duration-200${examMode ? ' exam-mode' : ''}`}>
     <div class="flex min-h-screen">
       {activeSidebar && <Sidebar />}
       
       <div class={`flex-1 flex flex-col min-w-0 ${activeSidebar ? 'md:pl-64' : ''}`}>
-        <Navbar showNavMenu={!activeSidebar} hideUserMenu={hideUserMenu} />
+        {examMode ? (
+          <div class="hidden md:block">
+            <Navbar showNavMenu={!activeSidebar} hideUserMenu={hideUserMenu} />
+          </div>
+        ) : (
+          <Navbar showNavMenu={!activeSidebar} hideUserMenu={hideUserMenu} />
+        )}
         
-        <main class="flex-grow p-4 md:p-8 mt-16 max-w-7xl w-full mx-auto">
+        <main class={examMode
+          ? 'flex-grow px-2.5 py-2 md:p-8 mt-0 md:mt-16 max-w-7xl w-full mx-auto'
+          : 'flex-grow p-4 md:p-8 mt-16 max-w-7xl w-full mx-auto'
+        }>
           <slot />
         </main>
         
-        <Footer user={user} />
+        {examMode ? (
+          <div class="hidden md:block">
+            <Footer user={user} />
+          </div>
+        ) : (
+          <Footer user={user} />
+        )}
       </div>
     </div>
 
     <ScrollToTop />
+
+    {examMode && (
+      <script is:inline>
+        (function () {
+          function isEditable(target) {
+            if (!target || !(target instanceof Element)) return false;
+            var tag = target.tagName;
+            return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+          }
+
+          // 1. Chống xem mã nguồn, DevTools & sao chép đề thi
+          document.addEventListener('contextmenu', function (e) {
+            if (!isEditable(e.target)) {
+              e.preventDefault();
+            }
+          });
+
+          document.addEventListener('keydown', function (e) {
+            var key = (e.key || '').toUpperCase();
+            var ctrlOrMeta = e.ctrlKey || e.metaKey;
+
+            // Giữ Ctrl/Cmd + Enter để nộp bài nhanh
+            if (ctrlOrMeta && key === 'ENTER') return;
+
+            if (
+              e.key === 'F12' ||
+              (ctrlOrMeta && e.shiftKey && (key === 'I' || key === 'J' || key === 'C' || key === 'K')) ||
+              (ctrlOrMeta && (key === 'U' || key === 'S' || key === 'P'))
+            ) {
+              e.preventDefault();
+              e.stopPropagation();
+              return false;
+            }
+
+            if (ctrlOrMeta && (key === 'C' || key === 'A' || key === 'X') && !isEditable(document.activeElement)) {
+              e.preventDefault();
+              return false;
+            }
+          });
+
+          document.addEventListener('copy', function (e) {
+            if (!isEditable(e.target)) e.preventDefault();
+          });
+          document.addEventListener('cut', function (e) {
+            if (!isEditable(e.target)) e.preventDefault();
+          });
+          document.addEventListener('dragstart', function (e) {
+            e.preventDefault();
+          });
+          document.addEventListener('selectstart', function (e) {
+            if (!isEditable(e.target)) e.preventDefault();
+          });
+
+          // 2. Chặn kéo xuống để tải lại trang (pull-to-refresh) trên điện thoại / webview
+          var startX = 0;
+          var startY = 0;
+
+          document.addEventListener(
+            'touchstart',
+            function (e) {
+              if (e.touches && e.touches.length === 1) {
+                startX = e.touches[0].clientX;
+                startY = e.touches[0].clientY;
+              }
+            },
+            { passive: true }
+          );
+
+          document.addEventListener(
+            'touchmove',
+            function (e) {
+              if (!e.touches || e.touches.length !== 1) return;
+              var dx = e.touches[0].clientX - startX;
+              var dy = e.touches[0].clientY - startY;
+
+              // Chỉ can thiệp khi người dùng vuốt dọc xuống tại đỉnh trang (window.scrollY <= 0)
+              if (dy > 0 && Math.abs(dy) > Math.abs(dx) && window.scrollY <= 0) {
+                var el = e.target;
+                while (el && el !== document.body && el !== document.documentElement) {
+                  if (el instanceof HTMLElement) {
+                    var style = window.getComputedStyle(el);
+                    var oy = style.overflowY;
+                    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight && el.scrollTop > 0) {
+                      return;
+                    }
+                  }
+                  el = el.parentElement;
+                }
+                e.preventDefault();
+              }
+            },
+            { passive: false }
+          );
+        })();
+      </script>
+    )}
 
     <!-- KaTeX Math auto render execution -->
     <script is:inline>

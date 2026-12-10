@@ -117,15 +117,15 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
 
   <!-- Question Content -->
   <div 
-    class="text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 mb-4 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
+    class="exam-rich-content min-w-0 text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 mb-4 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
     set:html={parseMarkdownWithMath(question.content || '', false)}
   />
   {question.image_url && !(question.content || '').includes(question.image_url) && (
-    <div class="mb-5 flex justify-center">
+    <div class="exam-scroll-box exam-media-scroll mb-5">
       <img
         src={question.image_url}
         alt={`Hình minh họa câu ${index}`}
-        class="max-h-72 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-2 shadow-xs object-contain"
+        class="max-h-72 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-2 shadow-xs object-contain mx-auto block"
         loading="lazy"
       />
     </div>
@@ -189,7 +189,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
               {optionLetter}
             </div>
             
-            <div class="text-sm md:text-base font-medium flex-1 [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" set:html={parseMarkdownWithMath(answer.content || '', true)} />
+            <div class="exam-rich-content min-w-0 text-sm md:text-base font-medium flex-1 [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" set:html={parseMarkdownWithMath(answer.content || '', true)} />
 
             {iconMarkup}
           </div>
@@ -222,7 +222,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
           <div class={`flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border transition-all gap-3 msq-row ${statusStyle}`} data-answer-id={answer.id}>
             <div class="flex items-start flex-1 min-w-0">
               <span class="msq-letter w-6 h-6 rounded-lg bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-300 flex items-center justify-center font-bold text-xs mr-3 shrink-0 transition-colors">{optionLetter}</span>
-              <div class="msq-text text-sm md:text-base font-medium text-gray-700 dark:text-slate-200 leading-relaxed transition-colors [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" set:html={parseMarkdownWithMath(answer.content || '', true)} />
+              <div class="exam-rich-content min-w-0 flex-1 msq-text text-sm md:text-base font-medium text-gray-700 dark:text-slate-200 leading-relaxed transition-colors [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" set:html={parseMarkdownWithMath(answer.content || '', true)} />
             </div>
             
             <div class="flex items-center gap-3 shrink-0 self-end sm:self-center">
@@ -381,7 +381,7 @@ const parseMarkdownWithMath = (text: string = '', isInline = false) => {
         Lời giải chi tiết:
       </h4>
       <div 
-        class="text-sm text-gray-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
+        class="exam-rich-content min-w-0 text-sm text-gray-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
         set:html={parseMarkdownWithMath(question.explanation || '', false)}
       />
     </div>

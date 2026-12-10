@@ -58,6 +58,31 @@
     }
   }
 
+  html.exam-mode,
+  body.exam-mode {
+    overscroll-behavior-y: none;
+    overscroll-behavior: none;
+  }
+
+  body.exam-mode {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  body.exam-mode input,
+  body.exam-mode textarea,
+  body.exam-mode select {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  body.exam-mode img {
+    -webkit-user-drag: none;
+    user-drag: none;
+  }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -101,7 +126,122 @@
   }
 
   .katex-display {
-    @apply my-3 py-2 px-1 overflow-x-auto text-center;
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+    @apply my-3 py-2 px-1 text-center;
+  }
+
+  .katex-display > .katex {
+    display: inline-block;
+    min-width: 100%;
+    text-align: center;
+  }
+
+  .exam-rich-content {
+    max-width: 100%;
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+
+  .exam-scroll-box {
+    display: block;
+    position: relative;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+    scrollbar-width: thin;
+    scrollbar-color: #94a3b8 transparent;
+    margin: 0.5rem 0 0.25rem;
+  }
+
+  .exam-scroll-box::-webkit-scrollbar,
+  .exam-rich-content .katex-display::-webkit-scrollbar {
+    height: 8px;
+  }
+
+  .exam-scroll-box::-webkit-scrollbar-track,
+  .exam-rich-content .katex-display::-webkit-scrollbar-track {
+    background: rgba(148, 163, 184, 0.14);
+    border-radius: 9999px;
+  }
+
+  .exam-scroll-box::-webkit-scrollbar-thumb,
+  .exam-rich-content .katex-display::-webkit-scrollbar-thumb {
+    background: #94a3b8;
+    border-radius: 9999px;
+  }
+
+  .dark .exam-scroll-box::-webkit-scrollbar-thumb,
+  .dark .exam-rich-content .katex-display::-webkit-scrollbar-thumb {
+    background: #64748b;
+  }
+
+  .exam-scroll-box table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    white-space: normal;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    margin: 0.25rem 0;
+  }
+
+  .exam-scroll-box th,
+  .exam-scroll-box td {
+    border: 1px solid #cbd5e1;
+    padding: 0.45rem 0.7rem;
+    min-width: 3.5rem;
+    text-align: center;
+    vertical-align: middle;
+  }
+
+  .exam-scroll-box th {
+    background-color: rgba(241, 245, 249, 0.9);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .dark .exam-scroll-box th,
+  .dark .exam-scroll-box td {
+    border-color: #475569;
+  }
+
+  .dark .exam-scroll-box th {
+    background-color: rgba(30, 41, 59, 0.9);
+  }
+
+  .exam-media-scroll img {
+    display: block;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .exam-scroll-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-top: 0.25rem;
+    margin-bottom: 0.5rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1d4ed8;
+    background-color: rgba(219, 234, 254, 0.75);
+    border: 1px solid rgba(147, 197, 253, 0.7);
+  }
+
+  .dark .exam-scroll-hint {
+    color: #93c5fd;
+    background-color: rgba(30, 58, 138, 0.35);
+    border-color: rgba(59, 130, 246, 0.4);
   }
 
   .ink-text {

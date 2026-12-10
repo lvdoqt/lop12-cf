@@ -1,6 +1,7 @@
 import { useMemo, useRef, useLayoutEffect, memo } from 'react';
 import { marked } from 'marked';
 import type { Answer, Question } from '../types';
+import { enhanceExamScrollables } from '../lib/examMobile';
 
 const parseMarkdownWithMath = (text: string = '', isInline = false) => {
   if (!text) return '';
@@ -33,6 +34,7 @@ const MathContent = memo(function MathContent({ text, inline = false, as = 'div'
 
   useLayoutEffect(() => {
     let retryTimer: number | undefined;
+    let cleanupScrollables: (() => void) | undefined;
     let attempts = 0;
     const renderMath = () => {
       if (!rootRef.current) return;
@@ -50,10 +52,16 @@ const MathContent = memo(function MathContent({ text, inline = false, as = 'div'
         ],
         throwOnError: false,
       });
+      cleanupScrollables?.();
+      cleanupScrollables = enhanceExamScrollables(rootRef.current);
     };
     renderMath();
+    if (!cleanupScrollables) {
+      cleanupScrollables = enhanceExamScrollables(rootRef.current);
+    }
     return () => {
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      cleanupScrollables?.();
     };
   }, [html, as]);
 
@@ -97,7 +105,7 @@ export default function MatchingQuestion({ question, index, selected = {}, onAns
       </div>
     </header>
     <div className="space-y-5 p-5 md:p-6">
-      <MathContent className="prose prose-sm dark:prose-invert max-w-none font-medium text-slate-800 dark:text-slate-100" text={question.content || ''} />
+      <MathContent className="exam-rich-content min-w-0 prose prose-sm dark:prose-invert max-w-none font-medium text-slate-800 dark:text-slate-100" text={question.content || ''} />
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="space-y-2">
           <p className="text-xs font-bold uppercase text-slate-500 dark:text-slate-400">Nội dung cần ghép</p>

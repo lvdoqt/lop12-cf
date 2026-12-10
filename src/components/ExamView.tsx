@@ -140,6 +140,7 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
   const tabSwitchesRef = useRef(0);
   const isAwayRef = useRef(false);
   const lastAwayTimeRef = useRef(0);
+  const isSubmittingRef = useRef(false);
 
   const classified = useMemo(() => {
     let currentIndex = 1;
@@ -273,6 +274,7 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
         form.appendChild(input);
       });
       document.body.appendChild(form);
+      isSubmittingRef.current = true;
       form.submit();
       return;
     }
@@ -285,6 +287,7 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
       });
 
       if (res.ok) {
+        isSubmittingRef.current = true;
         window.location.href = withBase(`/exams/${exam.slug}/result/${attempt.id}`);
       } else {
         const data = await res.json().catch(() => null);
@@ -385,6 +388,17 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
     return () => window.removeEventListener('keydown', handler);
   }, [submitting]);
 
+  // Chặn tải lại / thoát trang nhầm khi đang làm bài
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isSubmittingRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
+
   const minutes = Math.floor(timeLeft / 60);
   const seconds = timeLeft % 60;
   const timeDisplay = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
@@ -417,21 +431,29 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-4 gap-8 mt-4 relative">
+    <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 lg:gap-8 mt-1 md:mt-4 relative">
       {/* Main content */}
-      <div className="lg:col-span-3 space-y-6">
-        <div className={`px-6 py-4 rounded-2xl shadow-md flex items-center justify-between ${isCritical ? 'bg-rose-600' : 'bg-blue-600'
+      <div className="lg:col-span-3 space-y-4 md:space-y-6 min-w-0">
+        <div className={`sticky top-1 z-20 lg:static px-3.5 py-2.5 sm:px-6 sm:py-4 rounded-xl md:rounded-2xl shadow-md flex items-center justify-between gap-2 ${isCritical ? 'bg-rose-600' : 'bg-blue-600'
           } text-white`}>
           <div className="flex-1 min-w-0">
-            <span className="text-xs font-bold uppercase tracking-wider text-white/80">
+            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-white/80 block truncate">
               {isLowTime ? '⚠️ Sắp hết giờ' : practiceMode ? 'Chế độ luyện tập' : 'Đang thi trực tuyến'}
             </span>
-            <h1 className="text-lg md:text-xl font-extrabold leading-tight truncate">{exam.title}</h1>
+            <h1 className="text-sm sm:text-lg md:text-xl font-extrabold leading-tight truncate">{exam.title}</h1>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3 ml-4 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <div className="lg:hidden bg-white/15 rounded-lg px-2.5 py-1 text-center">
+              <div className={`font-mono text-sm font-black leading-tight ${isLowTime ? 'text-amber-200 animate-pulse' : 'text-white'}`}>
+                {timeDisplay}
+              </div>
+              <div className="text-[10px] font-bold text-white/80 leading-tight">
+                {answeredItems}/{totalItems} câu
+              </div>
+            </div>
             {!practiceMode && (
               <div
-                className={`rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2 text-center text-xs font-bold transition-all ${
+                className={`rounded-lg sm:rounded-xl px-2 py-1 sm:px-3.5 sm:py-2 text-center text-xs font-bold transition-all ${
                   tabSwitches === 0
                     ? 'bg-white/15 text-white'
                     : tabSwitches < 3
@@ -440,11 +462,19 @@ export default function ExamView({ exam, attempt, questions, initialSeconds, pra
                 }`}
                 title="Số lần bạn chuyển tab hoặc rời màn hình làm bài (Tối đa 3 lần)"
               >
-                <div className="text-[10px] uppercase font-bold opacity-80">Rời tab</div>
-                <div className="text-sm font-black">{tabSwitches}/3</div>
+                <div className="text-[9px] sm:text-[10px] uppercase font-bold opacity-80 leading-tight">Rời tab</div>
+                <div className="text-xs sm:text-sm font-black leading-tight">{tabSwitches}/3</div>
               </div>
             )}
-            <div className="bg-white/15 rounded-xl px-3.5 py-2 text-center hidden sm:block">
+            <button
+              type="button"
+              onClick={() => setConfirmOpen(true)}
+              disabled={submitting}
+              className="lg:hidden bg-rose-500 hover:bg-rose-600 active:bg-rose-700 disabled:opacity-60 text-white text-xs font-extrabold px-2.5 py-2 rounded-lg shadow-sm transition whitespace-nowrap"
+            >
+              {submitting ? 'Đang nộp...' : 'Nộp bài'}
+            </button>
+            <div className="bg-white/15 rounded-xl px-3.5 py-2 text-center hidden lg:block">
               <div className="text-xs font-semibold text-white/70">Đã làm</div>
               <div className="text-lg font-black">{answeredItems}/{totalItems}</div>
             </div>

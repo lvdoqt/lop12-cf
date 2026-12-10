@@ -1,6 +1,7 @@
 import { memo, useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { marked } from 'marked';
 import type { Question, Answer } from '../types';
+import { enhanceExamScrollables } from '../lib/examMobile';
 
 interface ReadListQuestionProps {
   question: Question & { answers: Answer[] };
@@ -48,6 +49,7 @@ const MathContent = memo(function MathContent({ text, inline = false, as = 'div'
 
   useLayoutEffect(() => {
     let retryTimer: number | undefined;
+    let cleanupScrollables: (() => void) | undefined;
     let attempts = 0;
     const renderMath = () => {
       if (!rootRef.current) return;
@@ -65,11 +67,17 @@ const MathContent = memo(function MathContent({ text, inline = false, as = 'div'
         ],
         throwOnError: false,
       });
+      cleanupScrollables?.();
+      cleanupScrollables = enhanceExamScrollables(rootRef.current);
     };
     // Render before paint when KaTeX is ready; retry if its CDN script is late.
     renderMath();
+    if (!cleanupScrollables) {
+      cleanupScrollables = enhanceExamScrollables(rootRef.current);
+    }
     return () => {
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      cleanupScrollables?.();
     };
   }, [html, as]);
 
@@ -230,7 +238,7 @@ export default function ReadListQuestion({ question, index, mode, selectedAnswer
                 📖 Bài đọc
               </p>
               <MathContent
-                className="text-sm md:text-base text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap select-text question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3"
+                className="exam-rich-content min-w-0 text-sm md:text-base text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap select-text question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3"
                 text={passage}
               />
               {audioUrl && (
@@ -348,7 +356,7 @@ export default function ReadListQuestion({ question, index, mode, selectedAnswer
         /* ── Layout 1 cột (list/audio hoặc không có bài đọc) ── */
         <div className="p-6 space-y-4">
           <MathContent
-            className="text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
+            className="exam-rich-content min-w-0 text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
             text={passage}
           />
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { marked } from 'marked';
 import type { Answer, Question } from '../types';
+import { enhanceExamScrollables } from '../lib/examMobile';
 
 type Props = {
   question: Question & { answers: Answer[] };
@@ -17,7 +18,18 @@ export default function ClozeTextQuestion({ question, index, selected = {}, onAn
   const root = useRef<HTMLDivElement>(null);
   const blanks: any[] = (question.metadata as any)?.questions || [];
   const content = useMemo(() => marked.parse(question.content || '') as string, [question.content]);
-  useEffect(() => { (window as any).renderMathInElement?.(root.current, { delimiters: [{ left: '$', right: '$', display: false }], throwOnError: false }); }, [content]);
+  useEffect(() => {
+    (window as any).renderMathInElement?.(root.current, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '$', right: '$', display: false },
+        { left: '\\(', right: '\\)', display: false },
+        { left: '\\[', right: '\\]', display: true },
+      ],
+      throwOnError: false,
+    });
+    return enhanceExamScrollables(root.current);
+  }, [content]);
 
   const blankResults = blanks.map((blank: any, i: number) => {
     const actual = String(selected[String(i)] || '').trim().toLowerCase();
@@ -47,7 +59,7 @@ export default function ClozeTextQuestion({ question, index, selected = {}, onAn
       )}
     </header>
     <div className="space-y-5 p-5 md:p-6">
-      <div className="prose prose-sm dark:prose-invert max-w-none leading-7 text-slate-800 dark:text-slate-100" dangerouslySetInnerHTML={{ __html: content }} />
+      <div className="exam-rich-content min-w-0 prose prose-sm dark:prose-invert max-w-none leading-7 text-slate-800 dark:text-slate-100" dangerouslySetInnerHTML={{ __html: content }} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {blanks.map((blank: any, i: number) => {
           const isOk = blankResults[i];

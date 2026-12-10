@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { marked } from 'marked';
 import type { Question, Answer } from '../types';
+import { enhanceExamScrollables } from '../lib/examMobile';
 
 interface QuestionCardProps {
   question: Question & { answers: Answer[] };
@@ -149,7 +150,8 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
         throwOnError: false
       });
     }
-  }, [contentHtml]);
+    return enhanceExamScrollables(cardRef.current);
+  }, [contentHtml, answerHtmlMap]);
 
   const getInitialSelection = () => {
     if (!selectedAnswer) return null;
@@ -219,7 +221,7 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
       id={`question-section-${index}`}
       className={`bg-white dark:bg-slate-900 border ${accent.border} rounded-2xl shadow-sm mb-6 transition-all duration-200 overflow-hidden`}
     >
-      <div className={`flex items-center justify-between px-5 py-3 ${accent.headBg}`}>
+      <div className={`flex items-center justify-between px-3.5 py-2.5 sm:px-5 sm:py-3 ${accent.headBg}`}>
         <span className={`inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-sm font-extrabold ${accent.numBg} ${accent.numText} shadow-md`}>
           <span className="text-base md:text-lg leading-none">Câu {index}</span>
         </span>
@@ -233,17 +235,17 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
         </div>
       </div>
 
-      <div className="p-6">
+      <div className="p-3.5 sm:p-6">
       <div 
-        className="text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 mb-4 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
+        className="exam-rich-content min-w-0 text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 mb-4 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
         dangerouslySetInnerHTML={contentHtml}
       />
       {question.image_url && !(question.content || '').includes(question.image_url) && (
-        <div className="mb-5 flex justify-center">
+        <div className="exam-scroll-box exam-media-scroll mb-5">
           <img
             src={question.image_url}
             alt={`Hình minh họa câu ${index}`}
-            className="max-h-72 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-2 shadow-xs object-contain"
+            className="max-w-full md:max-h-80 rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-1.5 shadow-xs object-contain mx-auto block"
             loading="lazy"
           />
         </div>
@@ -293,7 +295,7 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
                 <div className={`w-6 h-6 ${question.type === 'mcq' || question.type === 'single_choice' || question.type === 'true_false' ? 'rounded-full' : 'rounded'} mr-3 flex items-center justify-center font-bold text-xs transition-colors border shrink-0 ${letterStyle}`}>
                   {letter}
                 </div>
-                <div className="text-sm md:text-base font-medium flex-1 [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" dangerouslySetInnerHTML={answerHtmlMap[answer.id]} />
+                <div className="exam-rich-content min-w-0 text-sm md:text-base font-medium flex-1 [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" dangerouslySetInnerHTML={answerHtmlMap[answer.id]} />
                 {mode === 'review' && correct && (
                   <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400 ml-auto shrink-0" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
@@ -331,7 +333,7 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
                   <span className={`w-6 h-6 rounded-lg ${accent.numBg} ${accent.numText} flex items-center justify-center font-bold text-xs mr-3 shrink-0`}>
                     {letter}
                   </span>
-                  <div className="text-sm md:text-base font-medium text-gray-700 dark:text-slate-300 leading-relaxed [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" dangerouslySetInnerHTML={answerHtmlMap[answer.id]} />
+                  <div className="exam-rich-content min-w-0 flex-1 text-sm md:text-base font-medium text-gray-700 dark:text-slate-300 leading-relaxed [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" dangerouslySetInnerHTML={answerHtmlMap[answer.id]} />
                 </div>
                 <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
                   {mode === 'take' ? (
