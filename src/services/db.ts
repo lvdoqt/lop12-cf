@@ -281,6 +281,8 @@ let mockUsers: User[] = [
     fullname: 'Học Sinh Thử Nghiệm',
     avatar_url: null,
     role: 'student',
+    sbd: '01',
+    class_name: '12A1',
     created_at: new Date().toISOString()
   },
   {
@@ -1958,6 +1960,46 @@ export const db = {
       ...data,
       tab_switches: tabSwitches
     };
+  },
+
+  async saveAttemptAnswers(attemptId: string, details: Array<{
+    question_id: string;
+    question_index: number;
+    question_type: string;
+    selected_answer: any;
+    selected_label: string;
+    correct_label: string;
+    is_correct: boolean;
+    earned_score: number;
+    max_score: number;
+  }>): Promise<void> {
+    if (!details || details.length === 0) return;
+    if (isInMockMode()) return;
+
+    const _adminCl = adminClient();
+    if (!_adminCl) return;
+
+    const rows = details.map((d) => ({
+      attempt_id: attemptId,
+      question_id: d.question_id,
+      question_index: d.question_index,
+      question_type: d.question_type,
+      selected_answer: d.selected_answer ?? null,
+      selected_label: d.selected_label || '',
+      correct_label: d.correct_label || '',
+      is_correct: Boolean(d.is_correct),
+      earned_score: d.earned_score,
+      max_score: d.max_score,
+    }));
+
+    const { error } = await _adminCl
+      .from('attempt_answers')
+      .upsert(rows, { onConflict: 'attempt_id,question_id' });
+
+    if (error) {
+      // Do not fail exam submission if migration hasn't been applied yet
+      console.warn('[db.saveAttemptAnswers] Could not save detailed answers:', error.message);
+    }
   },
 
   async getAllAttempts(): Promise<(Attempt & { exam?: Exam, user?: User; student_name?: string; student_class?: string; student_sbd?: string; tab_switches?: number })[]> {

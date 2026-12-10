@@ -35,8 +35,9 @@ const isBlockedBySchedule = !isStaff && sessionWindow.state !== 'open';
 
 let errorMessage = '';
 let submittedName = user?.fullname || '';
-let submittedClass = '';
-let submittedSbd = '';
+let submittedClass = user?.class_name || '';
+let submittedSbd = user?.sbd || '';
+const isAutoFilledFromUser = Boolean(user && (user.fullname || user.class_name || user.sbd));
 
 if (Astro.request.method === 'POST') {
   try {
@@ -230,11 +231,22 @@ if (Astro.request.method === 'POST') {
           <div class="p-5 md:p-6 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 space-y-4">
             {isGraded && (
               <>
-                <div class="flex items-center gap-2 mb-1">
-                  <span class="text-lg">✍️</span>
-                  <h3 class="text-sm font-bold text-gray-800 dark:text-slate-200 uppercase tracking-wider">
-                    Thông tin thí sinh
-                  </h3>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <div class="flex items-center gap-2">
+                    <span class="text-lg">✍️</span>
+                    <h3 class="text-sm font-bold text-gray-800 dark:text-slate-200 uppercase tracking-wider">
+                      Thông tin thí sinh
+                    </h3>
+                  </div>
+                  {isAutoFilledFromUser ? (
+                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50">
+                      ✓ Đã tự động điền từ tài khoản
+                    </span>
+                  ) : !user && (
+                    <a href="/login" class="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline">
+                      Đăng nhập để tự động điền →
+                    </a>
+                  )}
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -296,6 +308,7 @@ if (Astro.request.method === 'POST') {
                   name="exam_password"
                   id="exam_password"
                   required
+                  autofocus={Boolean(submittedName && submittedClass && submittedSbd)}
                   placeholder="Nhập mật khẩu giáo viên cung cấp..."
                   class="w-full px-4 py-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-sm font-semibold text-gray-900 dark:text-white outline-none focus:border-amber-500"
                 />

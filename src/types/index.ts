@@ -4,7 +4,22 @@ export interface User {
   fullname: string | null;
   avatar_url: string | null;
   role: 'student' | 'teacher' | 'admin';
+  sbd?: string | null;
+  class_name?: string | null;
   created_at: string;
+}
+
+export interface AttemptAnswerDetail {
+  attempt_id: string;
+  question_id: string;
+  question_index: number;
+  question_type: string;
+  selected_answer: any;
+  selected_label: string;
+  correct_label: string;
+  is_correct: boolean;
+  earned_score: number;
+  max_score: number;
 }
 
 export interface Subject {

@@ -120,6 +120,7 @@ const avgScore = attempts.length > 0
                 <th class="px-4 py-3 text-center">Rời tab</th>
                 <th class="px-4 py-3">Ngày nộp</th>
                 <th class="px-4 py-3">Thời gian làm</th>
+                <th class="px-4 py-3 text-right">Bài làm</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -186,6 +187,15 @@ const avgScore = attempts.length > 0
                     <td class="px-4 py-4 text-xs text-slate-500 dark:text-slate-400 font-mono">{formatDate(attempt.finished_at)}</td>
                     <td class="px-4 py-4 text-xs text-slate-500 dark:text-slate-400 font-mono">
                       {durationMin !== null ? `${durationMin}p ${durationSec}s` : "—"}
+                    </td>
+                    <td class="px-4 py-4 text-right">
+                      <a
+                        href={`/exams/${exam.slug}/result/${attempt.id}`}
+                        target="_blank"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-300 dark:hover:bg-indigo-900/40 transition-colors"
+                      >
+                        Xem chi tiết
+                      </a>
                     </td>
                   </tr>
                 );
