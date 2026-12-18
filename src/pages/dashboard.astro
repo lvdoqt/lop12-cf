@@ -4,6 +4,7 @@ import DashboardCard from '../components/DashboardCard.astro';
 import ChartComponent from '../components/ChartComponent.astro';
 import { getCollection } from 'astro:content';
 import { db } from '../services/db';
+import { getEffectiveExamScoring } from '../lib/exam';
 
 export const prerender = false;
 
@@ -12,84 +13,98 @@ if (!user) {
   return Astro.redirect('/login');
 }
 
-// Fetch stats
-const allLessons = await getCollection('lessons');
-const allExams = await db.getExams();
-const attempts = await db.getAttempts(user.id);
-const enrollments = await db.getUserEnrollments(user.id);
-
-// Teacher: fetch courses they created
 const isTeacher = user.role === 'teacher' || user.role === 'admin';
 
-// Student: fetch assigned homework from teachers
-const studentAssignments = !isTeacher ? await db.getStudentAssignments(user.id) : [];
+// Fetch stats in parallel without full-table scans
+const [allLessons, examsCount, attempts, enrollments, subjects, studentAssignments, myCourses] = await Promise.all([
+  getCollection('lessons'),
+  db.countExams(),
+  db.getAttempts(user.id),
+  db.getUserEnrollments(user.id),
+  db.getSubjects(),
+  !isTeacher ? db.getStudentAssignments(user.id) : Promise.resolve([]),
+  isTeacher ? db.getCourses({ createdBy: user.id }) : Promise.resolve([]),
+]);
+
 const assignedExams = studentAssignments.filter(a => a.type === 'exam');
 const assignedCourses = studentAssignments.filter(a => a.type === 'course');
 const assignedMaterials = studentAssignments.filter(a => a.type === 'material');
 
-const myCourses = isTeacher ? await db.getCourses({ createdBy: user.id }) : [];
-
-
-
 const lessonsCount = allLessons.length;
-const examsCount = allExams.length;
 const attemptsCount = attempts.length;
 
-// Calculate average score
+// Calculate scale-aware scores
 const completedAttempts = attempts.filter(a => a.score !== null);
-const averageScore = completedAttempts.length > 0
-  ? Math.round((completedAttempts.reduce((sum, a) => sum + Number(a.score || 0), 0) / completedAttempts.length) * 100) / 100
+const completedWithScale = completedAttempts.map(a => {
+  const maxScore = a.exam ? getEffectiveExamScoring(a.exam).maxScore : 10;
+  const numScore = Number(a.score || 0);
+  const pct = maxScore > 0 ? Math.min(100, Math.round((numScore / maxScore) * 1000) / 10) : 0;
+  return { attempt: a, maxScore, numScore, pct };
+});
+
+const standard10Attempts = completedWithScale.filter(x => x.maxScore === 10);
+const otherScaleAttempts = completedWithScale.filter(x => x.maxScore !== 10);
+
+const averageScore10 = standard10Attempts.length > 0
+  ? Math.round((standard10Attempts.reduce((sum, x) => sum + x.numScore, 0) / standard10Attempts.length) * 100) / 100
+  : 0;
+const averagePctAll = completedWithScale.length > 0
+  ? Math.round(completedWithScale.reduce((sum, x) => sum + x.pct, 0) / completedWithScale.length)
   : 0;
 
-// Setup Chart 1: Score over time (lấy 10 lần gần nhất theo thứ tự cũ→mới)
-const recentAttempts = [...completedAttempts].slice(0, 10).reverse();
-const chartLabels = recentAttempts.map((a, i) => `Lần ${i + 1}`);
-const chartData = recentAttempts.map(a => Number(a.score || 0));
+// Chart 1: Score over time (ưu tiên thang 10; nếu chỉ có bài V-SAT/ĐGNL thì vẽ theo % hoàn thành)
+const usePctHistoryChart = standard10Attempts.length === 0 && otherScaleAttempts.length > 0;
+const historySource = usePctHistoryChart ? otherScaleAttempts : standard10Attempts;
+const recentHistory = [...historySource].slice(0, 10).reverse();
+const chartLabels = recentHistory.map((_, i) => `Lần ${i + 1}`);
+const chartData = recentHistory.map(x => (usePctHistoryChart ? Math.round(x.pct) : x.numScore));
 
-// Setup Chart 2: Điểm TB theo môn học — THỰC TẾ (dùng exam?.subject?.id)
-const subjects = await db.getSubjects();
-const subjectScoreMap = new Map<string, { total: number; count: number }>();
-for (const att of completedAttempts) {
-  const sid = (att.exam as any)?.subject_id || (att.exam as any)?.subject?.id;
+// Chart 2: Hiệu suất TB theo môn học (0–100%, chuẩn hóa theo maxScore của từng đề)
+const subjectScoreMap = new Map<string, { totalPct: number; total10: number; count10: number; count: number }>();
+for (const item of completedWithScale) {
+  const sid = (item.attempt.exam as any)?.subject_id || (item.attempt.exam as any)?.subject?.id;
   if (!sid) continue;
-  const ex = subjectScoreMap.get(sid) || { total: 0, count: 0 };
-  subjectScoreMap.set(sid, { total: ex.total + Number(att.score || 0), count: ex.count + 1 });
+  const ex = subjectScoreMap.get(sid) || { totalPct: 0, total10: 0, count10: 0, count: 0 };
+  subjectScoreMap.set(sid, {
+    totalPct: ex.totalPct + item.pct,
+    total10: ex.total10 + (item.maxScore === 10 ? item.numScore : 0),
+    count10: ex.count10 + (item.maxScore === 10 ? 1 : 0),
+    count: ex.count + 1,
+  });
 }
 
 const subjectProgressLabels = subjects.map(s => s.name);
-// Quy điểm 0–10 thành % 0–100 (nhân 10) để biểu đồ % có ý nghĩa
 const subjectProgressData = subjects.map(s => {
   const stats = subjectScoreMap.get(s.id);
   if (!stats || stats.count === 0) return 0;
-  return Math.round((stats.total / stats.count) * 10);
+  return Math.round(stats.totalPct / stats.count);
 });
 
-// Số môn đã thi ít nhất 1 lần
 const subjectsTried = subjects.filter(s => subjectScoreMap.has(s.id)).length;
 
-// Môn có điểm cao nhất
+// Môn nổi trội nhất theo % hiệu suất trung bình
 const bestSubjectEntry = [...subjectScoreMap.entries()]
-  .sort((a, b) => (b[1].total / b[1].count) - (a[1].total / a[1].count))[0];
+  .sort((a, b) => (b[1].totalPct / b[1].count) - (a[1].totalPct / a[1].count))[0];
 const bestSubjectName = bestSubjectEntry
   ? (subjects.find(s => s.id === bestSubjectEntry[0])?.name || '')
   : '';
-const bestSubjectScore = bestSubjectEntry
-  ? Math.round((bestSubjectEntry[1].total / bestSubjectEntry[1].count) * 100) / 100
+const bestSubjectPct = bestSubjectEntry
+  ? Math.round(bestSubjectEntry[1].totalPct / bestSubjectEntry[1].count)
   : 0;
+const bestSubjectScore10 = bestSubjectEntry && bestSubjectEntry[1].count10 === bestSubjectEntry[1].count && bestSubjectEntry[1].count10 > 0
+  ? Math.round((bestSubjectEntry[1].total10 / bestSubjectEntry[1].count10) * 100) / 100
+  : null;
 
-// Tỷ lệ vượt điểm 5 (pass rate)
-const passRate = completedAttempts.length > 0
-  ? Math.round((completedAttempts.filter(a => Number(a.score || 0) >= 5).length / completedAttempts.length) * 100)
+// Tỷ lệ đạt (>= 50% điểm tối đa của đề)
+const passRate = completedWithScale.length > 0
+  ? Math.round((completedWithScale.filter(x => x.numScore >= x.maxScore * 0.5).length / completedWithScale.length) * 100)
   : 0;
 
 // Lần làm bài gần nhất
-const lastAttempt = completedAttempts.length > 0 ? completedAttempts[0] : null;
+const lastCompleted = completedWithScale.length > 0 ? completedWithScale[0] : null;
+const lastAttempt = lastCompleted?.attempt || null;
 
-// For demonstration/empty state, feed some sample data to charts if no attempts
-const finalChartLabels = chartLabels.length > 0 ? chartLabels : ['Lần 1', 'Lần 2', 'Lần 3'];
-const finalChartData = chartData.length > 0 ? chartData : [7.5, 8.0, 9.5];
-
-// Stats for Teacher/Admin charts
+// Stats for Teacher/Admin charts (lightweight metadata query)
 let questionsBySubjectLabels: string[] = [];
 let questionsBySubjectData: number[] = [];
 let questionsByOtherLabels: string[] = [];
@@ -97,10 +112,10 @@ let questionsByOtherData: number[] = [];
 let otherChartTitle = '';
 
 if (isTeacher) {
-  const questions = await db.getQuestions(undefined, user.role === 'admin' ? undefined : user.id);
-  
+  const qStats = await db.getQuestionStats(user.role === 'admin' ? undefined : user.id);
+
   const subjectMap = new Map<string, number>();
-  for (const q of questions) {
+  for (const q of qStats) {
     const s = subjects.find(sub => sub.id === q.subject_id);
     const sName = s ? s.name : 'Khác';
     subjectMap.set(sName, (subjectMap.get(sName) || 0) + 1);
@@ -110,11 +125,11 @@ if (isTeacher) {
 
   if (user.role === 'admin') {
     otherChartTitle = 'Số câu hỏi theo Giáo viên';
-    const users = await db.getUsers();
+    const creatorIds = qStats.map(q => q.created_by).filter((id): id is string => Boolean(id));
+    const creatorNames = await db.getUserNamesByIds(creatorIds);
     const teacherMap = new Map<string, number>();
-    for (const q of questions) {
-      const teacher = users.find(u => u.id === q.created_by);
-      const tName = teacher ? (teacher.fullname ?? 'Không tên') : 'Khác';
+    for (const q of qStats) {
+      const tName = q.created_by ? (creatorNames[q.created_by] || 'Không tên') : 'Khác';
       teacherMap.set(tName, (teacherMap.get(tName) || 0) + 1);
     }
     questionsByOtherLabels = Array.from(teacherMap.keys());
@@ -123,14 +138,15 @@ if (isTeacher) {
     otherChartTitle = 'Số câu hỏi theo Loại';
     const typeMap = new Map<string, number>();
     const typeNames: Record<string, string> = {
-      'single_choice': 'Trắc nghiệm đơn',
+      'mcq': 'TN 4 lựa chọn',
+      'single_choice': 'TN 4 lựa chọn',
       'multiple_choice': 'Nhiều lựa chọn',
       'true_false': 'Đúng/Sai',
       'msq': 'Đúng/Sai (THPT)',
       'sa': 'Trả lời ngắn',
       'tl': 'Tự luận'
     };
-    for (const q of questions) {
+    for (const q of qStats) {
       const tName = typeNames[q.type] || q.type;
       typeMap.set(tName, (typeMap.get(tName) || 0) + 1);
     }
@@ -196,14 +212,28 @@ if (isTeacher) {
         color="purple"
       />
       <DashboardCard
-        title="Điểm trung bình"
-        value={completedAttempts.length > 0 ? averageScore : 'N/A'}
-        description={completedAttempts.length > 0 ? `Tính trên ${completedAttempts.length} lượt hoàn thành` : 'Chưa hoàn thành bài thi nào'}
+        title={standard10Attempts.length > 0 ? 'Điểm TB (thang 10)' : 'Hiệu suất trung bình'}
+        value={standard10Attempts.length > 0 ? averageScore10 : (otherScaleAttempts.length > 0 ? `${averagePctAll}%` : 'N/A')}
+        description={
+          standard10Attempts.length > 0
+            ? (otherScaleAttempts.length > 0
+                ? `${standard10Attempts.length} lượt thang 10 · ${otherScaleAttempts.length} lượt V-SAT/ĐGNL`
+                : `Tính trên ${standard10Attempts.length} lượt hoàn thành`)
+            : (otherScaleAttempts.length > 0
+                ? `Tính trên ${otherScaleAttempts.length} lượt thi V-SAT/ĐGNL`
+                : 'Chưa hoàn thành bài thi nào')
+        }
         icon="score"
-        color={completedAttempts.length > 0 ? (averageScore >= 8 ? 'emerald' : averageScore >= 5 ? 'amber' : 'rose') : 'blue'}
+        color={
+          completedWithScale.length === 0
+            ? 'blue'
+            : (standard10Attempts.length > 0
+                ? (averageScore10 >= 8 ? 'emerald' : averageScore10 >= 5 ? 'amber' : 'rose')
+                : (averagePctAll >= 80 ? 'emerald' : averagePctAll >= 50 ? 'amber' : 'rose'))
+        }
       />
       <DashboardCard
-        title={isTeacher ? 'Môn đã tạo câu hỏi' : 'Tỷ lệ đạt (≥5đ)'}
+        title={isTeacher ? 'Môn đã tạo câu hỏi' : 'Tỷ lệ đạt (≥50%)'}
         value={isTeacher ? `${subjects.length} môn` : (completedAttempts.length > 0 ? `${passRate}%` : 'N/A')}
         description={isTeacher ? 'Ngân hàng câu hỏi' : (completedAttempts.length > 0 ? `${subjectsTried}/${subjects.length} môn đã thi` : 'Chưa có dữ liệu')}
         icon="progress"
@@ -308,32 +338,42 @@ if (isTeacher) {
           <div>
             <h2 class="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center">
               <span class="w-2.5 h-2.5 rounded-full bg-blue-600 mr-2"></span>
-              Lịch sử điểm số theo thời gian
+              {usePctHistoryChart ? 'Lịch sử hiệu suất làm bài (%)' : 'Lịch sử điểm số theo thời gian'}
             </h2>
-            <ChartComponent
-              type="line"
-              labels={finalChartLabels}
-              data={finalChartData}
-              label="Điểm thi thử (Thang điểm 10)"
-              id="score-history-chart"
-              suggestedMax={10}
-            />
+            {recentHistory.length === 0 ? (
+              <div class="bg-white dark:bg-slate-900 border border-dashed border-gray-200 dark:border-slate-800 rounded-2xl p-8 text-center flex flex-col items-center justify-center min-h-[260px]">
+                <p class="text-sm font-semibold text-gray-600 dark:text-slate-300">Chưa có dữ liệu điểm thi</p>
+                <p class="text-xs text-gray-400 dark:text-slate-500 mt-1 mb-4">Hoàn thành bài thi đầu tiên để theo dõi biểu đồ tiến bộ của bạn.</p>
+                <a href="/de-thi" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition">
+                  Khám phá đề thi →
+                </a>
+              </div>
+            ) : (
+              <ChartComponent
+                type="line"
+                labels={chartLabels}
+                data={chartData}
+                label={usePctHistoryChart ? 'Tỷ lệ đạt (%)' : 'Điểm thi thử (Thang điểm 10)'}
+                id="score-history-chart"
+                suggestedMax={usePctHistoryChart ? 100 : 10}
+              />
+            )}
           </div>
 
           <!-- Student Chart 2 -->
           <div>
             <h2 class="text-lg font-bold text-gray-900 dark:text-white mb-1 flex items-center">
               <span class="w-2.5 h-2.5 rounded-full bg-emerald-600 mr-2"></span>
-              Điểm trung bình theo môn học
+              Hiệu suất trung bình theo môn học
             </h2>
             <p class="text-xs text-gray-400 dark:text-slate-500 mb-4">
-              {subjectsTried > 0 ? `Dựa trên dữ liệu thi thực tế — ${subjectsTried}/${subjects.length} môn đã thi` : 'Chưa có dữ liệu thi — hãy làm bài thi đầu tiên!'}
+              {subjectsTried > 0 ? `Chuẩn hóa theo thang điểm tối đa của từng đề — ${subjectsTried}/${subjects.length} môn đã thi` : 'Chưa có dữ liệu thi — hãy làm bài thi đầu tiên!'}
             </p>
             <ChartComponent
               type="bar"
               labels={subjectProgressLabels}
               data={subjectProgressData}
-              label="Điểm TB × 10 (%)"
+              label="Hiệu suất TB (%)"
               id="subject-progress-chart"
               suggestedMax={100}
             />
@@ -380,7 +420,7 @@ if (isTeacher) {
     {!isTeacher && completedAttempts.length > 0 && (
     <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
       <!-- Lần làm bài gần nhất -->
-      {lastAttempt && (
+      {lastAttempt && lastCompleted && (
       <div class="bg-white border border-gray-200 dark:bg-slate-900 dark:border-slate-800/80 rounded-2xl p-5 shadow-sm flex flex-col gap-3">
         <div class="flex items-center gap-2 mb-1">
           <span class="w-2 h-5 rounded-sm bg-blue-500"></span>
@@ -392,13 +432,13 @@ if (isTeacher) {
             <p class="text-xs text-gray-400 dark:text-slate-500 mt-1">{new Date(lastAttempt.started_at).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' })}</p>
           </div>
           <div class={`text-2xl font-black ml-4 flex-shrink-0 ${
-            Number(lastAttempt.score || 0) >= 8 ? 'text-emerald-600 dark:text-emerald-400'
-            : Number(lastAttempt.score || 0) >= 5 ? 'text-amber-600 dark:text-amber-400'
+            lastCompleted.pct >= 80 ? 'text-emerald-600 dark:text-emerald-400'
+            : lastCompleted.pct >= 50 ? 'text-amber-600 dark:text-amber-400'
             : 'text-rose-600 dark:text-rose-400'
-          }`}>{lastAttempt.score}/10</div>
+          }`}>{lastAttempt.score}/{lastCompleted.maxScore}</div>
         </div>
         <a
-          href={`/exams/${lastAttempt.exam_id}/result/${lastAttempt.id}`}
+          href={`/exams/${(lastAttempt.exam as any)?.slug || lastAttempt.exam_id}/result/${lastAttempt.id}`}
           class="inline-flex items-center justify-center gap-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline mt-1"
         >
           Xem lại chi tiết
@@ -417,7 +457,12 @@ if (isTeacher) {
         <div class="flex items-center justify-between">
           <div>
             <p class="text-xl font-black text-emerald-700 dark:text-emerald-400">{bestSubjectName}</p>
-            <p class="text-xs text-gray-500 dark:text-slate-400 mt-1">Điểm trung bình: <span class="font-bold text-emerald-600 dark:text-emerald-400">{bestSubjectScore}/10</span></p>
+            <p class="text-xs text-gray-500 dark:text-slate-400 mt-1">
+              {bestSubjectScore10 !== null
+                ? <>Điểm trung bình: <span class="font-bold text-emerald-600 dark:text-emerald-400">{bestSubjectScore10}/10</span></>
+                : <>Hiệu suất trung bình: <span class="font-bold text-emerald-600 dark:text-emerald-400">{bestSubjectPct}%</span></>
+              }
+            </p>
           </div>
           <div class="text-4xl">🏆</div>
         </div>
@@ -543,11 +588,13 @@ if (isTeacher) {
             <tbody class="divide-y divide-gray-100 dark:divide-slate-800/60 text-sm font-medium">
               {attempts.map(attempt => {
                 const isFinished = attempt.finished_at !== null;
-                const isVsatAttempt = attempt.exam?.exam_type === 'vsat';
-                const scoreColor = attempt.score !== null 
-                  ? (attempt.score >= (isVsatAttempt ? 120 : 8) ? 'text-emerald-600 dark:text-emerald-400' : attempt.score >= (isVsatAttempt ? 75 : 5) ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400')
+                const maxScore = attempt.exam ? getEffectiveExamScoring(attempt.exam).maxScore : 10;
+                const pct = attempt.score !== null && maxScore > 0 ? (Number(attempt.score) / maxScore) * 100 : 0;
+                const scoreColor = attempt.score !== null
+                  ? (pct >= 80 ? 'text-emerald-600 dark:text-emerald-400' : pct >= 50 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400')
                   : 'text-gray-400';
-                
+                const examRef = attempt.exam?.slug || attempt.exam_id;
+
                 return (
                   <tr class="text-gray-700 dark:text-slate-350">
                     <td class="py-4 pr-3 font-semibold text-gray-900 dark:text-white">
@@ -557,7 +604,7 @@ if (isTeacher) {
                       {attempt.exam?.subject?.name || 'Chưa phân loại'}
                     </td>
                     <td class={`py-4 font-bold ${scoreColor}`}>
-                      {attempt.score !== null ? `${attempt.score} / ${isVsatAttempt ? 150 : 10}` : 'Đang làm...'}
+                      {attempt.score !== null ? `${attempt.score} / ${maxScore}` : 'Đang làm...'}
                     </td>
                     <td class="py-4 hidden md:table-cell text-gray-500 dark:text-slate-450">
                       {new Date(attempt.started_at).toLocaleString('vi-VN')}
@@ -565,7 +612,7 @@ if (isTeacher) {
                     <td class="py-4 text-right">
                       {isFinished ? (
                         <a
-                          href={`/exams/${attempt.exam_id}/result/${attempt.id}`}
+                          href={`/exams/${examRef}/result/${attempt.id}`}
                           class="inline-flex items-center text-xs font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
                         >
                           Xem lại
@@ -575,7 +622,7 @@ if (isTeacher) {
                         </a>
                       ) : (
                         <a
-                          href={`/exams/${attempt.exam_id}/take`}
+                          href={`/exams/${examRef}/take?attemptId=${attempt.id}`}
                           class="inline-flex items-center text-xs font-bold text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300 animate-pulse"
                         >
                           Tiếp tục

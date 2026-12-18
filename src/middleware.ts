@@ -151,7 +151,24 @@ export const onRequest = defineMiddleware(async (context, next) => {
                   created_at: new Date().toISOString(),
                 };
             context.locals.user = resolvedUser;
-            setCachedAuthUser(accessToken, resolvedUser);
+
+            const newAccessToken = session.access_token || accessToken;
+            const newRefreshToken = session.refresh_token || refreshToken || '';
+            if (session.access_token && (session.access_token !== accessToken || (session.refresh_token && session.refresh_token !== refreshToken))) {
+              const cookieOpts = {
+                path: '/',
+                httpOnly: true,
+                secure: import.meta.env.PROD,
+                sameSite: 'lax' as const,
+                maxAge: 60 * 60 * 24 * 7,
+              };
+              context.cookies.set('sb-access-token', newAccessToken, cookieOpts);
+              if (newRefreshToken) {
+                context.cookies.set('sb-refresh-token', newRefreshToken, cookieOpts);
+              }
+            }
+
+            setCachedAuthUser(newAccessToken, resolvedUser);
           }
         } catch (e) {
           console.error('Middleware auth check failed:', e);

@@ -53,7 +53,7 @@ const avgScore = attempts.length > 0
   : null;
 ---
 
-<Layout title={`DS Hoc sinh lam bai — ${exam.title}`}>
+<Layout title={`DS Học sinh làm bài — ${exam.title}`}>
   <div class="space-y-6">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>
@@ -61,10 +61,10 @@ const avgScore = attempts.length > 0
           <svg class="h-4 w-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5">
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
           </svg>
-          Quan ly De thi
+          Quản lý Đề thi
         </a>
         <h1 class="text-2xl md:text-3xl font-extrabold text-ink dark:text-[#E8E0D0] tracking-tight font-serif">
-          Danh sach Hoc sinh lam bai
+          Danh sách Học sinh làm bài
         </h1>
         <p class="text-sm text-[#8A7E72] dark:text-[#8A8A9E] mt-1 max-w-lg">
           {exam.title}
@@ -75,7 +75,7 @@ const avgScore = attempts.length > 0
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
           </svg>
-          Tai ve CSV
+          Tải về CSV
         </a>
       </div>
     </div>
@@ -83,7 +83,7 @@ const avgScore = attempts.length > 0
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
       <div class="flex flex-col items-center justify-center p-4 rounded-2xl border text-center bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-300 border-violet-100 dark:border-violet-900/30">
         <span class="text-2xl font-extrabold">{attempts.length}</span>
-        <span class="text-xs font-semibold mt-0.5 opacity-80">Luot nop bai</span>
+        <span class="text-xs font-semibold mt-0.5 opacity-80">Lượt nộp bài</span>
       </div>
       <div class="flex flex-col items-center justify-center p-4 rounded-2xl border text-center bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-300 border-blue-100 dark:border-blue-900/30">
         <span class="text-2xl font-extrabold">{effectiveTotal}</span>
@@ -91,11 +91,11 @@ const avgScore = attempts.length > 0
       </div>
       <div class="flex flex-col items-center justify-center p-4 rounded-2xl border text-center bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300 border-emerald-100 dark:border-emerald-900/30">
         <span class="text-2xl font-extrabold">{avgScore !== null ? avgScore.toFixed(2) : "—"}</span>
-        <span class="text-xs font-semibold mt-0.5 opacity-80">{isVsat ? 'Diem tho TB / 150' : 'Diem trung binh'}</span>
+        <span class="text-xs font-semibold mt-0.5 opacity-80">{isVsat ? 'Điểm thô TB / 150' : 'Điểm trung bình'}</span>
       </div>
       <div class="flex flex-col items-center justify-center p-4 rounded-2xl border text-center bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-300 border-amber-100 dark:border-amber-900/30">
         <span class="text-2xl font-extrabold">{exam.duration}</span>
-        <span class="text-xs font-semibold mt-0.5 opacity-80">Phut lam bai</span>
+        <span class="text-xs font-semibold mt-0.5 opacity-80">Phút làm bài</span>
       </div>
     </div>
 
@@ -103,8 +103,8 @@ const avgScore = attempts.length > 0
       {attempts.length === 0 ? (
         <div class="text-center py-16 space-y-3">
           <div class="text-4xl">📭</div>
-          <p class="text-base font-bold text-ink dark:text-[#E8E0D0]">Chua co hoc sinh nao nop bai</p>
-          <p class="text-sm text-[#8A7E72] dark:text-[#8A8A9E]">Chi hien thi hoc sinh da hoan thanh bai thi.</p>
+          <p class="text-base font-bold text-ink dark:text-[#E8E0D0]">Chưa có học sinh nào nộp bài</p>
+          <p class="text-sm text-[#8A7E72] dark:text-[#8A8A9E]">Chỉ hiển thị học sinh đã hoàn thành bài thi.</p>
         </div>
       ) : (
         <div class="overflow-x-auto">

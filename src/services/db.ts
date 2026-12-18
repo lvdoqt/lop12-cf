@@ -792,6 +792,21 @@ export const db = {
   },
 
 
+  async countExams(): Promise<number> {
+    if (isInMockMode()) {
+      return mockExams.length;
+    }
+    const client = adminClient()!;
+    const { count, error } = await client
+      .from('exams')
+      .select('id', { count: 'exact', head: true });
+    if (error) {
+      console.error('[db.countExams]', error);
+      return 0;
+    }
+    return count ?? 0;
+  },
+
   async getExamAttemptCounts(examIds: string[]): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
     if (examIds.length === 0) return counts;
@@ -1168,6 +1183,50 @@ export const db = {
       mapped.subject = subjects.find(s => s.id === mapped.subject_id);
       return mapped;
     });
+  },
+
+  async getQuestionStats(createdBy?: string): Promise<Array<{ subject_id: string; type: string; created_by: string | null }>> {
+    if (isInMockMode()) {
+      let qList = mockQuestions;
+      if (createdBy) {
+        qList = qList.filter(q => q.metadata?.created_by === createdBy);
+      }
+      return qList.map(q => ({
+        subject_id: q.subject_id || '',
+        type: q.type || 'single_choice',
+        created_by: q.metadata?.created_by || null,
+      }));
+    }
+
+    const client = adminClient()!;
+    const results: Array<{ subject_id: string; type: string; created_by: string | null }> = [];
+    const pageSize = 1000;
+    for (let page = 0; page < 20; page++) {
+      let query = client
+        .from('questions')
+        .select('metadata')
+        .eq('de_id', 'bank')
+        .range(page * pageSize, page * pageSize + pageSize - 1);
+      if (createdBy) {
+        query = query.eq('metadata->>created_by', createdBy);
+      }
+      const { data, error } = await query;
+      if (error) {
+        console.error('[db.getQuestionStats]', error);
+        break;
+      }
+      const rows = data || [];
+      for (const row of rows as any[]) {
+        const meta = (row?.metadata || {}) as Record<string, any>;
+        results.push({
+          subject_id: String(meta.subject_id || ''),
+          type: String(meta.type || 'single_choice'),
+          created_by: meta.created_by ? String(meta.created_by) : null,
+        });
+      }
+      if (rows.length < pageSize) break;
+    }
+    return results;
   },
 
   async getQuestionsByExamId(examId: string): Promise<(Question & { answers: Answer[] })[]> {
@@ -2038,6 +2097,215 @@ export const db = {
     });
   },
 
+  async countAttempts(examIds?: string[]): Promise<number> {
+    if (examIds && examIds.length === 0) return 0;
+    if (isInMockMode()) {
+      return examIds
+        ? mockAttempts.filter(a => examIds.includes(a.exam_id)).length
+        : mockAttempts.length;
+    }
+    const client = adminClient()!;
+    let query = client.from('attempts').select('id', { count: 'exact', head: true });
+    if (examIds) {
+      query = query.in('exam_id', examIds);
+    }
+    const { count, error } = await query;
+    if (error) {
+      console.error('[db.countAttempts]', error);
+      return 0;
+    }
+    return count ?? 0;
+  },
+
+  async getRecentAttempts(
+    limit = 10,
+    examIds?: string[]
+  ): Promise<(Attempt & { exam?: Exam & { subject?: Subject }; user?: User; student_name?: string; student_class?: string; student_sbd?: string; tab_switches?: number })[]> {
+    if (examIds && examIds.length === 0) return [];
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    if (isInMockMode()) {
+      const list = examIds ? mockAttempts.filter(a => examIds.includes(a.exam_id)) : mockAttempts;
+      return list
+        .map(att => {
+          const u = mockUsers.find(u => u.id === att.user_id);
+          const exam = mockExams.find(e => e.id === att.exam_id);
+          const subject = exam ? mockSubjects.find(s => s.id === exam.subject_id) : undefined;
+          const ans = (att.answers_submitted || {}) as Record<string, any>;
+          return {
+            ...att,
+            exam: exam ? { ...exam, subject } : undefined,
+            user: u,
+            student_name: ans._student_name || u?.fullname || 'Học sinh',
+            student_class: ans._student_class || '—',
+            student_sbd: ans._student_sbd || '',
+            tab_switches: typeof ans._tab_switches === 'number' ? ans._tab_switches : 0,
+          };
+        })
+        .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())
+        .slice(0, safeLimit);
+    }
+
+    const client = adminClient()!;
+    let query = client
+      .from('attempts')
+      .select('*, exam:exams(*, subject:subjects(*)), user:users(*)')
+      .order('started_at', { ascending: false })
+      .limit(safeLimit);
+    if (examIds) {
+      query = query.in('exam_id', examIds);
+    }
+    const { data, error } = await query;
+    if (error) throw error;
+    return (data || []).map((att: any) => {
+      const ans = (att.answers_submitted || {}) as Record<string, any>;
+      return {
+        ...att,
+        student_name: ans._student_name || att.user?.fullname || 'Học sinh',
+        student_class: ans._student_class || '—',
+        student_sbd: ans._student_sbd || '',
+        tab_switches: typeof ans._tab_switches === 'number' ? ans._tab_switches : 0,
+      };
+    });
+  },
+
+  async getAttemptsForUsersAndExams(
+    userIds: string[],
+    examIds: string[]
+  ): Promise<Array<{ id: string; user_id: string; exam_id: string; score: number | null; finished_at: string | null; started_at: string }>> {
+    const uIds = [...new Set(userIds.filter(Boolean))];
+    const eIds = [...new Set(examIds.filter(Boolean))];
+    if (uIds.length === 0 || eIds.length === 0) return [];
+    if (isInMockMode()) {
+      return mockAttempts
+        .filter(a => uIds.includes(a.user_id) && eIds.includes(a.exam_id) && a.finished_at !== null)
+        .map(a => ({
+          id: a.id,
+          user_id: a.user_id,
+          exam_id: a.exam_id,
+          score: a.score,
+          finished_at: a.finished_at,
+          started_at: a.started_at,
+        }));
+    }
+
+    const client = adminClient()!;
+    const results: Array<{ id: string; user_id: string; exam_id: string; score: number | null; finished_at: string | null; started_at: string }> = [];
+    const pageSize = 1000;
+    for (let page = 0; page < 10; page++) {
+      const { data, error } = await client
+        .from('attempts')
+        .select('id, user_id, exam_id, score, finished_at, started_at')
+        .in('user_id', uIds)
+        .in('exam_id', eIds)
+        .not('finished_at', 'is', null)
+        .range(page * pageSize, page * pageSize + pageSize - 1);
+      if (error) {
+        console.error('[db.getAttemptsForUsersAndExams]', error);
+        break;
+      }
+      const rows = (data || []) as any[];
+      results.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return results;
+  },
+
+  async getAttemptsSummaryForExams(
+    examIds?: string[]
+  ): Promise<Array<{ exam_id: string; score: number | null; finished_at: string | null }>> {
+    if (examIds && examIds.length === 0) return [];
+    if (isInMockMode()) {
+      const list = examIds ? mockAttempts.filter(a => examIds.includes(a.exam_id)) : mockAttempts;
+      return list.map(a => ({ exam_id: a.exam_id, score: a.score, finished_at: a.finished_at }));
+    }
+
+    const client = adminClient()!;
+    const results: Array<{ exam_id: string; score: number | null; finished_at: string | null }> = [];
+    const pageSize = 1000;
+    for (let page = 0; page < 20; page++) {
+      let query = client
+        .from('attempts')
+        .select('exam_id, score, finished_at')
+        .range(page * pageSize, page * pageSize + pageSize - 1);
+      if (examIds) {
+        query = query.in('exam_id', examIds);
+      }
+      const { data, error } = await query;
+      if (error) {
+        console.error('[db.getAttemptsSummaryForExams]', error);
+        break;
+      }
+      const rows = (data || []) as any[];
+      results.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return results;
+  },
+
+  async getAttemptsForExport(options: {
+    examId?: string;
+    examIds?: string[];
+  }): Promise<(Attempt & { exam?: Exam & { subject?: Subject }; user?: User; student_name?: string; student_class?: string; student_sbd?: string; tab_switches?: number })[]> {
+    if (options.examIds && options.examIds.length === 0) return [];
+    if (isInMockMode()) {
+      return mockAttempts
+        .filter(a => {
+          if (a.finished_at === null) return false;
+          if (options.examId && a.exam_id !== options.examId) return false;
+          if (options.examIds && !options.examIds.includes(a.exam_id)) return false;
+          return true;
+        })
+        .map(att => {
+          const u = mockUsers.find(u => u.id === att.user_id);
+          const exam = mockExams.find(e => e.id === att.exam_id);
+          const subject = exam ? mockSubjects.find(s => s.id === exam.subject_id) : undefined;
+          const ans = (att.answers_submitted || {}) as Record<string, any>;
+          return {
+            ...att,
+            exam: exam ? { ...exam, subject } : undefined,
+            user: u,
+            student_name: ans._student_name || u?.fullname || 'Học sinh',
+            student_class: ans._student_class || '—',
+            student_sbd: ans._student_sbd || '',
+            tab_switches: typeof ans._tab_switches === 'number' ? ans._tab_switches : 0,
+          };
+        })
+        .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime());
+    }
+
+    const client = adminClient()!;
+    const results: any[] = [];
+    const pageSize = 1000;
+    for (let page = 0; page < 20; page++) {
+      let query = client
+        .from('attempts')
+        .select('*, exam:exams(*, subject:subjects(*)), user:users(*)')
+        .not('finished_at', 'is', null)
+        .order('started_at', { ascending: false })
+        .range(page * pageSize, page * pageSize + pageSize - 1);
+      if (options.examId) {
+        query = query.eq('exam_id', options.examId);
+      } else if (options.examIds) {
+        query = query.in('exam_id', options.examIds);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      const rows = data || [];
+      for (const att of rows as any[]) {
+        const ans = (att.answers_submitted || {}) as Record<string, any>;
+        results.push({
+          ...att,
+          student_name: ans._student_name || att.user?.fullname || 'Học sinh',
+          student_class: ans._student_class || '—',
+          student_sbd: ans._student_sbd || '',
+          tab_switches: typeof ans._tab_switches === 'number' ? ans._tab_switches : 0,
+        });
+      }
+      if (rows.length < pageSize) break;
+    }
+    return results;
+  },
+
   async getAttemptsByExamId(examId: string): Promise<(Attempt & { user?: User; student_name?: string; student_class?: string; student_sbd?: string; tab_switches?: number })[]> {
     if (isInMockMode()) {
       return mockAttempts
@@ -2126,6 +2394,69 @@ export const db = {
     const { data, error } = await client.from('users').select('*').order('created_at');
     if (error) throw error;
     return data || [];
+  },
+
+  async countUsersByRole(): Promise<{ total: number; students: number; teachers: number; admins: number }> {
+    if (isInMockMode()) {
+      const students = mockUsers.filter(u => u.role === 'student').length;
+      const teachers = mockUsers.filter(u => u.role === 'teacher').length;
+      const admins = mockUsers.filter(u => u.role === 'admin').length;
+      return { total: mockUsers.length, students, teachers, admins };
+    }
+    const client = adminClient()!;
+    const [stuRes, teaRes, admRes] = await Promise.all([
+      client.from('users').select('id', { count: 'exact', head: true }).eq('role', 'student'),
+      client.from('users').select('id', { count: 'exact', head: true }).eq('role', 'teacher'),
+      client.from('users').select('id', { count: 'exact', head: true }).eq('role', 'admin'),
+    ]);
+    const students = stuRes.count ?? 0;
+    const teachers = teaRes.count ?? 0;
+    const admins = admRes.count ?? 0;
+    return {
+      total: students + teachers + admins,
+      students,
+      teachers,
+      admins,
+    };
+  },
+
+  async getRecentUsers(limit = 50): Promise<User[]> {
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    if (isInMockMode()) {
+      return [...mockUsers]
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .slice(0, safeLimit);
+    }
+    const client = adminClient()!;
+    const { data, error } = await client
+      .from('users')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(safeLimit);
+    if (error) throw error;
+    return data || [];
+  },
+
+  async getUsersByRole(role: User['role']): Promise<User[]> {
+    if (isInMockMode()) {
+      return mockUsers.filter(u => u.role === role);
+    }
+    const client = adminClient()!;
+    const results: User[] = [];
+    const pageSize = 1000;
+    for (let page = 0; page < 20; page++) {
+      const { data, error } = await client
+        .from('users')
+        .select('*')
+        .eq('role', role)
+        .order('created_at', { ascending: false })
+        .range(page * pageSize, page * pageSize + pageSize - 1);
+      if (error) throw error;
+      const rows = (data || []) as User[];
+      results.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return results;
   },
 
   /** Trả về mock user từ bộ nhớ — KHÔNG gọi Supabase.

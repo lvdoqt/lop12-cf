@@ -12,12 +12,11 @@ if (!user || (user.role !== 'admin' && user.role !== 'teacher')) {
 const isAdmin = user.role === 'admin';
 const teacherId = isAdmin ? undefined : user.id;
 
-// Fetch classes
-const classes = await db.getClasses(teacherId);
-
-// Fetch all users for the add-student modal
-const allUsers = isAdmin ? await db.getUsers() : await db.getUsers();
-const students = allUsers.filter(u => u.role === 'student');
+// Fetch classes & student count in parallel
+const [classes, userCounts] = await Promise.all([
+  db.getClasses(teacherId),
+  db.countUsersByRole(),
+]);
 
 let successMsg = '';
 let errMsg = '';
@@ -61,7 +60,7 @@ let errMsg = '';
       </div>
       <div class="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl p-5 shadow-sm col-span-2 md:col-span-1">
         <p class="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-slate-500 mb-1">Học sinh trong hệ thống</p>
-        <p class="text-3xl font-black text-blue-600 dark:text-blue-400">{students.length}</p>
+        <p class="text-3xl font-black text-blue-600 dark:text-blue-400">{userCounts.students}</p>
       </div>
     </div>
 

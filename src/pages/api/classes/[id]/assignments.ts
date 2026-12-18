@@ -1,24 +1,23 @@
 import type { APIRoute } from 'astro';
 import { db } from '../../../../services/db';
+import { requireClassOwner } from '../../../../lib/class-auth';
 
 export const prerender = false;
 
 /** GET /api/classes/[id]/assignments — list assignments for a class */
 export const GET: APIRoute = async ({ params, locals }) => {
-  const user = locals.user;
-  if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
-  }
-  const assignments = await db.getClassAssignments(params.id!);
+  const auth = await requireClassOwner(locals, params.id);
+  if (auth.error) return auth.error;
+
+  const assignments = await db.getClassAssignments(auth.cls.id);
   return new Response(JSON.stringify(assignments), { status: 200, headers: { 'Content-Type': 'application/json' } });
 };
 
 /** POST /api/classes/[id]/assignments — create an assignment */
 export const POST: APIRoute = async ({ params, request, locals }) => {
-  const user = locals.user;
-  if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
-  }
+  const auth = await requireClassOwner(locals, params.id);
+  if (auth.error) return auth.error;
+
   try {
     const body = await request.json();
     const { type, ref_id, ref_title, deadline, note, attachment_url, attachment_type, youtube_url } = body;
@@ -39,11 +38,11 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
     }
 
     const assignment = await db.createAssignment({
-      class_id: params.id!,
+      class_id: auth.cls.id,
       type,
       ref_id: ref_id || `mat-${Date.now()}`,
       ref_title: ref_title || '',
-      assigned_by: user.id,
+      assigned_by: auth.user.id,
       deadline: deadline || null,
       note: note || '',
       attachment_url: attachment_url || null,
@@ -57,14 +56,22 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
 };
 
 /** DELETE /api/classes/[id]/assignments — delete an assignment (body: { assignmentId }) */
-export const DELETE: APIRoute = async ({ request, locals }) => {
-  const user = locals.user;
-  if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
-  }
+export const DELETE: APIRoute = async ({ params, request, locals }) => {
+  const auth = await requireClassOwner(locals, params.id);
+  if (auth.error) return auth.error;
+
   try {
     const { assignmentId } = await request.json();
     if (!assignmentId) return new Response(JSON.stringify({ error: 'assignmentId required' }), { status: 400 });
+
+    const existing = await db.getAssignmentById(assignmentId);
+    if (!existing) {
+      return new Response(JSON.stringify({ error: 'Không tìm thấy bài giao.' }), { status: 404 });
+    }
+    if (existing.class_id !== auth.cls.id) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 });
+    }
+
     await db.deleteAssignment(assignmentId);
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   } catch (err: any) {

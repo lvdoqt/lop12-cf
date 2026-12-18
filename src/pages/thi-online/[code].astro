@@ -2,7 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 import { roomStore, db } from '../../services/db';
 import { uuidToSeed, mulberry32 } from '../../lib/random';
-import { buildShuffledExam } from '../../lib/exam';
+import { buildShuffledExam, sanitizeQuestionsForClient } from '../../lib/exam';
 import { withBase } from '../../lib/base';
 
 export const prerender = false;
@@ -33,19 +33,18 @@ if (cookieParticipantId) {
 }
 
 // Serialize questions for client (without correct answers exposed)
-const questionsForClient = preparedQuestions.map(q => ({
+const questionsForClient = sanitizeQuestionsForClient(preparedQuestions).map(q => ({
   id: q.id,
   content: q.content,
   type: q.type,
   image_url: q.image_url,
   options: q.options,
-  answers: (q.answers || []).map(a => ({ id: a.id, content: a.content })), // strip is_correct
-  metadata: q.metadata ? { ...q.metadata, explanation: undefined } : null,
-  answer: undefined, // never send correct answer to client
+  answers: (q.answers || []).map(a => ({ id: a.id, content: a.content })),
+  metadata: q.metadata,
 }));
 ---
 
-<Layout title={`Phong thi: ${room.exam_title || 'De thi'}`} showSidebar={false}>
+<Layout title={`Phòng thi: ${room.exam_title || 'Đề thi'}`} showSidebar={false}>
   <div id="room-exam-app" class="min-h-screen bg-gray-50 dark:bg-slate-950">
     <!-- Loading state -->
     <div id="loading-screen" class="fixed inset-0 bg-gray-50 dark:bg-slate-950 flex flex-col items-center justify-center z-50">
@@ -54,7 +53,7 @@ const questionsForClient = preparedQuestions.map(q => ({
           <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       </div>
-      <p class="text-gray-600 dark:text-slate-400 font-medium">Dang tai de thi...</p>
+      <p class="text-gray-600 dark:text-slate-400 font-medium">Đang tải đề thi...</p>
     </div>
 
     <!-- Waiting room (shown before exam starts) -->
@@ -65,12 +64,12 @@ const questionsForClient = preparedQuestions.map(q => ({
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </div>
-        <h1 class="text-2xl font-extrabold text-gray-900 dark:text-white mb-2">Phong cho</h1>
-        <p class="text-gray-500 dark:text-slate-400 mb-4">Dang cho giao vien bat dau bai thi. Trang se tu dong cap nhat...</p>
+        <h1 class="text-2xl font-extrabold text-gray-900 dark:text-white mb-2">Phòng chờ</h1>
+        <p class="text-gray-500 dark:text-slate-400 mb-4">Đang chờ giáo viên bắt đầu bài thi. Trang sẽ tự động cập nhật...</p>
         <div class="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-5 mb-5">
-          <p class="text-xs text-gray-400 dark:text-slate-500 uppercase font-semibold tracking-wider mb-1">De thi</p>
+          <p class="text-xs text-gray-400 dark:text-slate-500 uppercase font-semibold tracking-wider mb-1">Đề thi</p>
           <p class="font-bold text-gray-900 dark:text-white">{room.exam_title}</p>
-          <p class="text-sm text-gray-500 dark:text-slate-400 mt-0.5">Thoi gian: {room.exam_duration} phut</p>
+          <p class="text-sm text-gray-500 dark:text-slate-400 mt-0.5">Thời gian: {room.exam_duration} phút</p>
         </div>
         <div class="flex items-center justify-center gap-2">
           <span id="waiting-name" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 text-sm font-semibold">
@@ -94,18 +93,18 @@ const questionsForClient = preparedQuestions.map(q => ({
             </svg>
           </div>
           <div>
-            <p class="text-xs text-gray-400 dark:text-slate-500 font-medium">Phong thi ao</p>
+            <p class="text-xs text-gray-400 dark:text-slate-500 font-medium">Phòng thi ảo</p>
             <p class="text-sm font-bold text-gray-900 dark:text-white leading-tight">{room.exam_title}</p>
           </div>
         </div>
         <div class="flex items-center gap-4">
           <div class="text-center">
             <p id="timer-display" class="text-xl font-black font-mono text-gray-900 dark:text-white tabular-nums">--:--</p>
-            <p class="text-[10px] text-gray-400 dark:text-slate-500 font-medium uppercase">Con lai</p>
+            <p class="text-[10px] text-gray-400 dark:text-slate-500 font-medium uppercase">Còn lại</p>
           </div>
           <div class="text-center">
             <p id="progress-display" class="text-lg font-black text-emerald-600 dark:text-emerald-400 tabular-nums">0/<span id="total-q">0</span></p>
-            <p class="text-[10px] text-gray-400 dark:text-slate-500 font-medium uppercase">Da tra loi</p>
+            <p class="text-[10px] text-gray-400 dark:text-slate-500 font-medium uppercase">Đã trả lời</p>
           </div>
         </div>
       </div>
@@ -118,7 +117,7 @@ const questionsForClient = preparedQuestions.map(q => ({
       <!-- Submit bar -->
       <div class="fixed bottom-0 inset-x-0 bg-white dark:bg-slate-900 border-t border-gray-200 dark:border-slate-800 px-4 py-4 flex items-center justify-between gap-4 shadow-lg">
         <p class="text-sm text-gray-500 dark:text-slate-400">
-          Da tra loi <strong id="answered-count" class="text-gray-900 dark:text-white">0</strong> / <strong id="total-count">0</strong> cau
+          Đã trả lời <strong id="answered-count" class="text-gray-900 dark:text-white">0</strong> / <strong id="total-count">0</strong> câu
         </p>
         <button
           id="submit-btn"
@@ -127,7 +126,7 @@ const questionsForClient = preparedQuestions.map(q => ({
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4M7 21H5a2 2 0 01-2-2v-1a5.002 5.002 0 015-5h8a5.002 5.002 0 015 5v1a2 2 0 01-2 2h-2M9 21h6" />
           </svg>
-          Nop bai
+          Nộp bài
         </button>
       </div>
     </div>
@@ -140,15 +139,15 @@ const questionsForClient = preparedQuestions.map(q => ({
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </div>
-        <h2 class="text-3xl font-extrabold text-gray-900 dark:text-white mb-1">Nop bai thanh cong!</h2>
-        <p class="text-gray-500 dark:text-slate-400 mb-6">Ket qua da duoc gui den giao vien</p>
+        <h2 class="text-3xl font-extrabold text-gray-900 dark:text-white mb-1">Nộp bài thành công!</h2>
+        <p class="text-gray-500 dark:text-slate-400 mb-6">Kết quả đã được gửi đến giáo viên</p>
         <div class="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 mb-5">
-          <p class="text-xs text-gray-400 dark:text-slate-500 uppercase font-semibold tracking-wider mb-1">Diem so</p>
+          <p class="text-xs text-gray-400 dark:text-slate-500 uppercase font-semibold tracking-wider mb-1">Điểm số</p>
           <p id="final-score" class="text-5xl font-black text-emerald-600 dark:text-emerald-400">—</p>
           <p id="score-detail" class="text-sm text-gray-500 dark:text-slate-400 mt-1"></p>
         </div>
         <a href={withBase('/thi-online')} class="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl transition">
-          Vao phong khac
+          Vào phòng khác
         </a>
       </div>
     </div>

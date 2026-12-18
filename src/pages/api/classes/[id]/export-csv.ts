@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
 import { db } from '../../../../services/db';
+import { requireClassOwner } from '../../../../lib/class-auth';
 
 export const prerender = false;
 
@@ -8,26 +9,32 @@ export const prerender = false;
  * Exports student results (exam attempts + course progress) as CSV.
  */
 export const GET: APIRoute = async ({ params, locals }) => {
-  const user = locals.user;
-  if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-    return new Response('Unauthorized', { status: 401 });
-  }
+  const auth = await requireClassOwner(locals, params.id);
+  if (auth.error) return auth.error;
 
-  const classId = params.id!;
-  const cls = await db.getClassById(classId);
-  if (!cls) return new Response('Class not found', { status: 404 });
+  const classId = auth.cls.id;
+  const cls = auth.cls;
 
-  // Gather data
-  const members = await db.getClassMembers(classId);
-  const assignments = await db.getClassAssignments(classId);
-  const allAttempts = await db.getAllAttempts();
+  // Gather data in parallel without full-table scans
+  const [members, assignments, allViews] = await Promise.all([
+    db.getClassMembers(classId),
+    db.getClassAssignments(classId),
+    db.getClassAssignmentViews(classId),
+  ]);
 
   const examAssignments = assignments.filter(a => a.type === 'exam');
   const courseAssignments = assignments.filter(a => a.type === 'course');
   const materialAssignments = assignments.filter(a => a.type === 'material');
 
+  const memberIds = members.map(m => m.user_id);
+  const examIds = examAssignments.map(a => a.ref_id);
+
+  const [targetedAttempts, courseStatsList] = await Promise.all([
+    db.getAttemptsForUsersAndExams(memberIds, examIds),
+    Promise.all(courseAssignments.map(ca => db.getCourseLearningStatistics(ca.ref_id))),
+  ]);
+
   // Fetch assignment views (materials & youtube)
-  const allViews = await db.getClassAssignmentViews(classId);
   const viewMap = new Map<string, Map<string, { document_views: number; youtube_views: number; last_viewed_at: string }>>();
   for (const v of allViews) {
     if (!viewMap.has(v.user_id)) viewMap.set(v.user_id, new Map());
@@ -48,16 +55,16 @@ export const GET: APIRoute = async ({ params, locals }) => {
   if (materialHeaders) headerParts.push(materialHeaders);
   rows.push(headerParts.join(','));
 
-  // Fetch enrollment data for courses
-  let enrollmentMap: Map<string, Map<string, number>> = new Map(); // userId -> courseId -> progressPct
-  for (const ca of courseAssignments) {
-    const stats = await db.getCourseLearningStatistics(ca.ref_id);
+  // Map enrollment progress
+  const enrollmentMap: Map<string, Map<string, number>> = new Map(); // userId -> courseId -> progressPct
+  courseAssignments.forEach((ca, idx) => {
+    const stats = courseStatsList[idx] || [];
     for (const stat of stats) {
       const uid = stat.enrollment.user_id;
       if (!enrollmentMap.has(uid)) enrollmentMap.set(uid, new Map());
       enrollmentMap.get(uid)!.set(ca.ref_id, stat.completionPercent);
     }
-  }
+  });
 
   // Data rows
   members.forEach((m, idx) => {
@@ -66,7 +73,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
     const parts = [`${idx + 1}`, name, email];
 
     for (const ea of examAssignments) {
-      const attempt = allAttempts
+      const attempt = targetedAttempts
         .filter(a => a.user_id === m.user_id && a.exam_id === ea.ref_id && a.finished_at)
         .sort((a, b) => new Date(b.finished_at!).getTime() - new Date(a.finished_at!).getTime())[0];
       if (attempt) {

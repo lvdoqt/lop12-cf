@@ -7,12 +7,14 @@ import { uuidToSeed, mulberry32 } from '../../lib/random';
 import { buildShuffledExam, getEffectiveExamScoring, isShortAnswerMatch } from '../../lib/exam';
 import { calculateVsatIRTScore } from '../../lib/irt';
 
+const SUBMIT_GRACE_MS = 120_000;
+
 export const POST: APIRoute = async ({ request, locals }) => {
   try {
     const { attemptId, answers, tabSwitches } = await request.json();
     
-    if (!attemptId || !answers) {
-      return new Response(JSON.stringify({ error: 'Attempt ID and answers are required' }), { status: 400 });
+    if (!attemptId || typeof answers !== 'object' || answers === null || Array.isArray(answers)) {
+      return new Response(JSON.stringify({ error: 'Attempt ID and valid answers object are required' }), { status: 400 });
     }
 
     // 1. Get the attempt details to know which exam is being taken
@@ -35,6 +37,26 @@ export const POST: APIRoute = async ({ request, locals }) => {
     const exam = attempt.exam || (await db.getExamById(attempt.exam_id));
     if (!exam) {
       return new Response(JSON.stringify({ error: 'Exam not found' }), { status: 404 });
+    }
+
+    const isStaff = Boolean(user && (user.role === 'admin' || user.role === 'teacher'));
+    if (!isStaff) {
+      const nowMs = Date.now();
+      const openMs = exam.settings?.open_at ? new Date(exam.settings.open_at).getTime() : NaN;
+      if (!Number.isNaN(openMs) && nowMs < openMs) {
+        return new Response(JSON.stringify({ error: 'Ca thi chưa mở.' }), { status: 403 });
+      }
+      const closeMs = exam.settings?.close_at ? new Date(exam.settings.close_at).getTime() : NaN;
+      if (!Number.isNaN(closeMs) && nowMs > closeMs + SUBMIT_GRACE_MS) {
+        return new Response(JSON.stringify({ error: 'Ca thi đã đóng, không thể nộp bài sau thời hạn.', expired: true }), { status: 400 });
+      }
+      const startedMs = attempt.started_at ? new Date(attempt.started_at).getTime() : NaN;
+      if (exam.duration > 0 && !Number.isNaN(startedMs)) {
+        const deadlineMs = startedMs + exam.duration * 60_000 + SUBMIT_GRACE_MS;
+        if (nowMs > deadlineMs) {
+          return new Response(JSON.stringify({ error: 'Đã quá thời gian làm bài cho phép của đề thi này.', expired: true }), { status: 400 });
+        }
+      }
     }
     const scoringCfg = getEffectiveExamScoring(exam);
     const isVsat = scoringCfg.isVsat;

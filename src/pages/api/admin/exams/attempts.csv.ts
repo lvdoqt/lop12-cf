@@ -12,21 +12,20 @@ export const GET: APIRoute = async ({ url, locals }) => {
   const isAdmin = user.role === 'admin';
   const filterExamId = url.searchParams.get('exam_id') || undefined;
 
-  // Lấy toàn bộ attempts
-  let allAttempts = await db.getAllAttempts();
-
-  // Chỉ lấy bài thi đã hoàn thành (finished_at != null)
-  allAttempts = allAttempts.filter(a => a.finished_at !== null);
-
-  // Nếu là giáo viên (không phải admin), chỉ lấy các đề do chính giáo viên đó tạo
+  let allowedExamIds: string[] | undefined;
   if (!isAdmin) {
-    allAttempts = allAttempts.filter(a => a.exam?.created_by === user.id);
+    const myExams = await db.getExams(undefined, user.id);
+    const myExamIdSet = new Set(myExams.map(e => e.id));
+    if (filterExamId && !myExamIdSet.has(filterExamId)) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    allowedExamIds = myExams.map(e => e.id);
   }
 
-  // Nếu có lọc theo exam_id
-  if (filterExamId) {
-    allAttempts = allAttempts.filter(a => a.exam_id === filterExamId);
-  }
+  const allAttempts = await db.getAttemptsForExport({
+    examId: filterExamId,
+    examIds: filterExamId ? undefined : allowedExamIds,
+  });
 
   // Lấy số câu hỏi theo từng đề (để tính % đúng)
   const uniqueExamIds = [...new Set(allAttempts.map(a => a.exam_id).filter(Boolean))];

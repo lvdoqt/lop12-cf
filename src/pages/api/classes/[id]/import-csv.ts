@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
 import { db } from '../../../../services/db';
+import { requireClassOwner } from '../../../../lib/class-auth';
 
 export const prerender = false;
 
@@ -9,10 +10,9 @@ export const prerender = false;
  * CSV format: email,fullname (header row ignored)
  */
 export const POST: APIRoute = async ({ params, request, locals }) => {
-  const user = locals.user;
-  if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
-  }
+  const auth = await requireClassOwner(locals, params.id);
+  if (auth.error) return auth.error;
+
   try {
     const formData = await request.formData();
     const file = formData.get('file') as File | null;
@@ -40,7 +40,7 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
       return new Response(JSON.stringify({ error: 'File CSV không có dữ liệu hợp lệ.' }), { status: 400 });
     }
 
-    const result = await db.importClassMembersCSV(params.id!, rows);
+    const result = await db.importClassMembersCSV(auth.cls.id, rows);
     return new Response(JSON.stringify(result), { status: 200, headers: { 'Content-Type': 'application/json' } });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message }), { status: 500 });

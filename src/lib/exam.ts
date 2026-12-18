@@ -526,3 +526,53 @@ export function calculateEffectiveQuestionCount(
 
   return total;
 }
+
+const SENSITIVE_META_KEYS = [
+  'explanation',
+  'answer',
+  'correct_option',
+  'correct_answer',
+  'accepted_answers',
+  'solution',
+  'is_correct',
+] as const;
+
+/**
+ * Strips all answer keys, correctness flags, and explanations before
+ * serializing questions into client-side Astro islands or inline scripts.
+ */
+export function sanitizeQuestionsForClient(questions: ExamQuestion[]): ExamQuestion[] {
+  return (questions || []).map((q) => {
+    const sanitizedAnswers: Answer[] = (q.answers || []).map((a) => {
+      const { is_correct: _ic, ...rest } = a;
+      return rest as Answer;
+    });
+
+    let sanitizedMetadata: Question['metadata'] = null;
+    if (q.metadata && typeof q.metadata === 'object') {
+      const clonedMeta: Record<string, any> = { ...q.metadata };
+      for (const key of SENSITIVE_META_KEYS) {
+        delete clonedMeta[key];
+      }
+      if (Array.isArray(clonedMeta.questions)) {
+        clonedMeta.questions = clonedMeta.questions.map((sq: any) => {
+          if (!sq || typeof sq !== 'object') return sq;
+          const cleanSq: Record<string, any> = { ...sq };
+          for (const key of SENSITIVE_META_KEYS) {
+            delete cleanSq[key];
+          }
+          return cleanSq;
+        });
+      }
+      sanitizedMetadata = clonedMeta as Question['metadata'];
+    }
+
+    return {
+      ...q,
+      answer: null,
+      explanation: null,
+      answers: sanitizedAnswers,
+      metadata: sanitizedMetadata,
+    };
+  });
+}

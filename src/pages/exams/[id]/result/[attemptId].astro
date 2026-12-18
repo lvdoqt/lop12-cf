@@ -66,10 +66,16 @@ if (isPracticeResult) {
   };
 } else {
   attempt = await db.getAttemptById(attemptId);
-  if (!attempt) {
+  if (!attempt || attempt.exam_id !== exam.id) {
     return Astro.redirect("/de-thi");
   }
-  if (attempt.user_id && attempt.user_id !== user?.id) {
+  const isAdmin = user?.role === "admin";
+  const isExamOwnerTeacher = Boolean(
+    user?.role === "teacher" && (!exam.created_by || exam.created_by === user.id)
+  );
+  const isAttemptOwner = Boolean(attempt.user_id && attempt.user_id === user?.id);
+  const isGuestAttempt = !attempt.user_id;
+  if (!isGuestAttempt && !isAttemptOwner && !isAdmin && !isExamOwnerTeacher) {
     return Astro.redirect("/dashboard");
   }
 }
@@ -177,7 +183,10 @@ const ppq = scoringCfg.pointPerQuestion;
 const ppSa = scoringCfg.pointPerSa;
 const maxScaleScore = scoringCfg.maxScore;
 const pointPerSub = isVsat ? 6 : ppq;
-const isStaffViewer = Boolean(user && (user.role === "admin" || user.role === "teacher"));
+const isStaffViewer = Boolean(
+  user?.role === "admin" ||
+  (user?.role === "teacher" && (!exam.created_by || exam.created_by === user.id))
+);
 const answerVisibility = canStudentViewDetailedAnswers(exam.settings, isStaffViewer);
 
 interface QuestionGrade {

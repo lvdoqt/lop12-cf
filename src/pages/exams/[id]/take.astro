@@ -4,7 +4,7 @@ import ExamView from '../../../components/ExamView';
 import VSatExamView from '../../../components/VSatExamView';
 import { db } from '../../../services/db';
 import { uuidToSeed, mulberry32 } from '../../../lib/random';
-import { buildShuffledExam, checkExamSessionWindow } from '../../../lib/exam';
+import { buildShuffledExam, checkExamSessionWindow, sanitizeQuestionsForClient } from '../../../lib/exam';
 
 export const prerender = false;
 
@@ -23,13 +23,25 @@ if (!exam) {
   return Astro.redirect('/de-thi');
 }
 
+const isPractice = modeParam === 'practice' && !exam.settings?.is_graded;
+
 // Enforce schedule window for non-staff
 const sessionWin = checkExamSessionWindow(exam.settings);
-if (!isStaff && sessionWin.state === 'not_open') {
-  return Astro.redirect(`/exams/${exam.slug}`);
-}
+const closeMs = exam.settings?.close_at ? new Date(exam.settings.close_at).getTime() : NaN;
+const TAKE_GRACE_MS = 120_000;
 
-const isPractice = modeParam === 'practice' && !exam.settings?.is_graded;
+if (isPractice) {
+  if (!isStaff && sessionWin.state !== 'open') {
+    return Astro.redirect(`/exams/${exam.slug}`);
+  }
+} else if (!isStaff) {
+  if (sessionWin.state === 'not_open') {
+    return Astro.redirect(`/exams/${exam.slug}`);
+  }
+  if (!Number.isNaN(closeMs) && Date.now() > closeMs + TAKE_GRACE_MS) {
+    return Astro.redirect(`/exams/${exam.slug}`);
+  }
+}
 
 let seedId = '';
 let remainingSeconds = exam.duration * 60;
@@ -63,18 +75,23 @@ if (isPractice) {
   const durationMs = exam.duration * 60 * 1000;
   const elapsedMs = Date.now() - startTime;
   remainingSeconds = Math.max(0, Math.floor((durationMs - elapsedMs) / 1000));
+  if (!isStaff && !Number.isNaN(closeMs)) {
+    const untilCloseSeconds = Math.max(0, Math.floor((closeMs - Date.now()) / 1000));
+    remainingSeconds = Math.min(remainingSeconds, untilCloseSeconds);
+  }
 }
 
 const allQuestions = await db.getQuestionsByExamId(exam.id);
 
 const prng = mulberry32(uuidToSeed(seedId));
 const questions = buildShuffledExam(allQuestions, prng, exam.settings);
+const clientQuestions = sanitizeQuestionsForClient(questions);
 ---
 
 <Layout title={`${isPractice ? 'Luyện tập' : 'Đang làm bài'}: ${exam.title}`} showSidebar={false} examMode={true}>
   {exam.exam_type === 'vsat' ? (
-    <VSatExamView client:load exam={{ slug: exam.slug, title: exam.title, duration: exam.duration }} attempt={{ id: seedId }} questions={questions} initialSeconds={remainingSeconds} practiceMode={isPractice} startedAt={startedAt} />
+    <VSatExamView client:load exam={{ slug: exam.slug, title: exam.title, duration: exam.duration }} attempt={{ id: seedId }} questions={clientQuestions} initialSeconds={remainingSeconds} practiceMode={isPractice} startedAt={startedAt} />
   ) : (
-    <ExamView client:load exam={{ id: exam.id, slug: exam.slug, title: exam.title, duration: exam.duration }} attempt={{ id: seedId }} questions={questions} initialSeconds={remainingSeconds} practiceMode={isPractice} startedAt={startedAt} />
+    <ExamView client:load exam={{ id: exam.id, slug: exam.slug, title: exam.title, duration: exam.duration }} attempt={{ id: seedId }} questions={clientQuestions} initialSeconds={remainingSeconds} practiceMode={isPractice} startedAt={startedAt} />
   )}
 </Layout>

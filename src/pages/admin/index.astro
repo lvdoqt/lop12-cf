@@ -2,6 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 import DashboardCard from '../../components/DashboardCard.astro';
 import { db } from '../../services/db';
+import { getEffectiveExamScoring } from '../../lib/exam';
 
 import { getCollection } from 'astro:content';
 
@@ -38,25 +39,23 @@ if (Astro.request.method === 'POST' && isAdmin) {
   }
 }
 
-// Fetch admin statistics
-const users = isAdmin ? await db.getUsers() : [];
-const lessons = isAdmin ? await getCollection('lessons') : [];
-const exams = await db.getExams();
-const attempts = await db.getAllAttempts();
+// Fetch admin statistics without full-table scans
+const [examsCount, attemptsCount, attempts, myCourses, userCounts, users, lessons] = await Promise.all([
+  db.countExams(),
+  db.countAttempts(),
+  db.getRecentAttempts(10),
+  db.getCourses({ createdBy: user.id }),
+  isAdmin ? db.countUsersByRole() : Promise.resolve({ total: 0, students: 0, teachers: 0, admins: 0 }),
+  isAdmin ? db.getRecentUsers(50) : Promise.resolve([]),
+  isAdmin ? getCollection('lessons') : Promise.resolve([]),
+]);
 
-// Teacher: fetch their courses
-const myCourses = await db.getCourses({ createdBy: user.id });
 const myCoursesCount = myCourses.length;
 const myCourseLessonsCount = myCourses.reduce((sum, c) => sum + (c.lessonCount ?? 0), 0);
-const myQuestions = await db.getQuestions(undefined, user.id);
-const myQuestionsCount = myQuestions.length;
 
-
-const studentsCount = isAdmin ? users.filter(u => u.role === 'student').length : 0;
-const teachersCount = isAdmin ? users.filter(u => u.role === 'teacher').length : 0;
-const lessonsCount = isAdmin ? lessons.length : 0;
-const examsCount = exams.length;
-const attemptsCount = attempts.length;
+const studentsCount = userCounts.students;
+const teachersCount = userCounts.teachers;
+const lessonsCount = lessons.length;
 
 ---
 
@@ -209,22 +208,23 @@ const attemptsCount = attempts.length;
             <tbody class="divide-y divide-gray-100 dark:divide-slate-800/60 text-sm font-medium">
               {attempts.slice(0, 10).map(attempt => {
                 const isFinished = attempt.finished_at !== null;
-                const isVsatAttempt = attempt.exam?.exam_type === 'vsat';
-                const scoreColor = attempt.score !== null 
-                  ? (attempt.score >= (isVsatAttempt ? 120 : 8) ? 'text-emerald-600 dark:text-emerald-400' : attempt.score >= (isVsatAttempt ? 75 : 5) ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400')
+                const maxScore = attempt.exam ? getEffectiveExamScoring(attempt.exam).maxScore : 10;
+                const pct = attempt.score !== null && maxScore > 0 ? (Number(attempt.score) / maxScore) * 100 : 0;
+                const scoreColor = attempt.score !== null
+                  ? (pct >= 80 ? 'text-emerald-600 dark:text-emerald-400' : pct >= 50 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400')
                   : 'text-gray-400';
 
                 return (
                   <tr class="text-gray-700 dark:text-slate-350">
                     <td class="py-4 flex items-center space-x-2">
                       <img src={attempt.user?.avatar_url || ''} alt="avatar" class="w-6 h-6 rounded-full bg-slate-800" />
-                      <span class="font-bold text-gray-950 dark:text-white">{attempt.user?.fullname || 'Học Sinh ẩn danh'}</span>
+                      <span class="font-bold text-gray-950 dark:text-white">{attempt.user?.fullname || attempt.student_name || 'Học Sinh ẩn danh'}</span>
                     </td>
                     <td class="py-4">
                       {attempt.exam?.title || 'Đề thi đã bị xóa'}
                     </td>
                     <td class={`py-4 font-extrabold ${scoreColor}`}>
-                      {attempt.score !== null ? `${attempt.score} / ${isVsatAttempt ? 150 : 10}` : 'Đang làm...'}
+                      {attempt.score !== null ? `${attempt.score} / ${maxScore}` : 'Đang làm...'}
                     </td>
                     <td class="py-4 text-gray-500 dark:text-slate-450">
                       {isFinished ? new Date(attempt.finished_at || '').toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }) : '--:--'}
@@ -232,7 +232,7 @@ const attemptsCount = attempts.length;
                     <td class="py-4 text-right">
                       {isFinished && (
                         <a
-                          href={`/exams/${attempt.exam_id}/result/${attempt.id}`}
+                          href={`/exams/${attempt.exam?.slug || attempt.exam_id}/result/${attempt.id}`}
                           class="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline"
                         >
                           Kết quả
@@ -256,7 +256,7 @@ const attemptsCount = attempts.length;
               <svg xmlns="http://www.w3.org/2000/svg" class="h-5.5 w-5.5 mr-2 text-rose-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
               </svg>
-              Quản lý & Xóa Thành Viên ({users.length} tài khoản)
+              Quản lý & Xóa Thành Viên ({userCounts.total} tài khoản{userCounts.total > users.length ? ` · Hiển thị ${users.length} mới nhất` : ''})
             </h2>
             <p class="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
               Dành riêng cho Quản trị viên: Xóa tài khoản thành viên khỏi hệ thống hoặc tùy chỉnh phân quyền.

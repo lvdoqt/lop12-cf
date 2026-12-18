@@ -1,6 +1,7 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import { db } from '../../services/db';
+import { getEffectiveExamScoring } from '../../lib/exam';
 
 export const prerender = false;
 
@@ -16,15 +17,20 @@ let avgScore = '—';
 if (isTeacherOrAdmin && user) {
   const isAdmin = user.role === 'admin';
   const myExams = await db.getExams(undefined, isAdmin ? undefined : user.id);
-  const allAttempts = await db.getAllAttempts?.() || [];
-  const myExamIds = new Set(myExams.map(e => e.id));
-  const attemptsOnMyExams = allAttempts.filter((a: any) => myExamIds.has(a.exam_id));
-  const completedAttempts = attemptsOnMyExams.filter((a: any) => a.score !== null);
+  const myExamIds = myExams.map(e => e.id);
+  const examById = new Map(myExams.map(e => [e.id, e]));
+  const attemptsOnMyExams = await db.getAttemptsSummaryForExams(isAdmin ? undefined : myExamIds);
+  const completedAttempts = attemptsOnMyExams.filter(a => a.score !== null);
+  const scale10Completed = completedAttempts.filter(a => {
+    const ex = examById.get(a.exam_id);
+    return !ex || getEffectiveExamScoring(ex).maxScore === 10;
+  });
+
   myExamsCount = myExams.length;
   attemptsCount = attemptsOnMyExams.length;
   completedCount = completedAttempts.length;
-  avgScore = completedAttempts.length > 0
-    ? (completedAttempts.reduce((sum: number, a: any) => sum + Number(a.score || 0), 0) / completedAttempts.length).toFixed(1)
+  avgScore = scale10Completed.length > 0
+    ? (scale10Completed.reduce((sum, a) => sum + Number(a.score || 0), 0) / scale10Completed.length).toFixed(1)
     : '—';
 }
 ---

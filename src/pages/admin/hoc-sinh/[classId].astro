@@ -22,21 +22,17 @@ if (user.role === 'teacher' && cls.teacher_id !== user.id) {
 const isAdmin = user.role === 'admin';
 
 // Fetch data
-const [members, assignments, allAttempts, allUsers, allAssignmentViews] = await Promise.all([
+const [members, assignments, allStudents, allAssignmentViews, myCourses, myExams] = await Promise.all([
   db.getClassMembers(classId),
   db.getClassAssignments(classId),
-  db.getAllAttempts(),
-  db.getUsers(),
+  db.getUsersByRole('student'),
   db.getClassAssignmentViews(classId),
+  db.getCourses({ createdBy: user.id }),
+  db.getExams(undefined, user.id),
 ]);
-
-// Courses & Exams of the teacher for the "Giao bài" modal
-const myCourses = await db.getCourses({ createdBy: user.id });
-const myExams = await db.getExams(undefined, user.id);
 
 // Students (users not yet in class)
 const memberIds = new Set(members.map(m => m.user_id));
-const allStudents = allUsers.filter(u => u.role === 'student');
 const availableStudents = allStudents.filter(u => !memberIds.has(u.id));
 
 // Separate assignments
@@ -61,9 +57,17 @@ type MemberStats = {
   materialViews: Record<string, MaterialViewResult>; // assignment.id -> view
 };
 
+const memberIdList = members.map(m => m.user_id);
+const examIdList = examAssignments.map(a => a.ref_id);
+
+const [targetedAttempts, courseStatsList] = await Promise.all([
+  db.getAttemptsForUsersAndExams(memberIdList, examIdList),
+  Promise.all(courseAssignments.map(ca => db.getCourseLearningStatistics(ca.ref_id))),
+]);
+
 // Attempt map: userId -> examId -> best finished attempt
 const attemptMap = new Map<string, Map<string, ExamResult>>();
-for (const att of allAttempts) {
+for (const att of targetedAttempts) {
   if (!att.finished_at) continue;
   if (!memberIds.has(att.user_id)) continue;
   if (!attemptMap.has(att.user_id)) attemptMap.set(att.user_id, new Map());
@@ -79,15 +83,15 @@ for (const att of allAttempts) {
 
 // Course progress map: userId -> courseId -> pct
 const courseProgressMap = new Map<string, Map<string, number>>();
-for (const ca of courseAssignments) {
-  const stats = await db.getCourseLearningStatistics(ca.ref_id);
+courseAssignments.forEach((ca, idx) => {
+  const stats = courseStatsList[idx] || [];
   for (const stat of stats) {
     const uid = stat.enrollment.user_id;
     if (!memberIds.has(uid)) continue;
     if (!courseProgressMap.has(uid)) courseProgressMap.set(uid, new Map());
     courseProgressMap.get(uid)!.set(ca.ref_id, stat.completionPercent);
   }
-}
+});
 
 const memberStats: MemberStats[] = members.map(member => ({
   member,
