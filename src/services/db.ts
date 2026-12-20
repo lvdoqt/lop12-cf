@@ -2424,7 +2424,7 @@ export const db = {
 
       const { data: questionRows } = await client
         .from('questions')
-        .select('id, content, image_url, options, metadata, answer, type')
+        .select('id, content, image_url, options, metadata, answer')
         .in('id', questionIds);
 
       const qMap = new Map<string, any>();
@@ -2479,7 +2479,7 @@ export const db = {
           const subject = exam?.subject;
           const q = qMap.get(row.question_id);
           const meta = (q?.metadata || {}) as Record<string, any>;
-          const questionType = String(row.question_type || q?.type || meta.type || 'mcq');
+          const questionType = String(row.question_type || meta.type || 'mcq');
 
           let content = String(q?.content || 'Nội dung câu hỏi đã được cập nhật hoặc xóa.');
           let options = q?.options || null;
