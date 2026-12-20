@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { parseMarkdownWithMath, renderMathInContainer } from '../lib/markdown';
+import { enhanceExamScrollables } from '../lib/examMobile';
 import { withBase } from '../lib/base';
 
 export interface WrongAnswerItem {
@@ -56,9 +57,16 @@ function MathBlock({ text, className = '' }: { text: string; className?: string 
 
   useEffect(() => {
     renderMathInContainer(ref.current);
+    return enhanceExamScrollables(ref.current);
   }, [html]);
 
-  return <div ref={ref} className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+  return (
+    <div
+      ref={ref}
+      className={`exam-rich-content min-w-0 max-w-full overflow-x-auto ${className}`}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 }
 
 export default function ErrorNotebook({ userId, items, subjects }: Props) {
@@ -263,7 +271,7 @@ export default function ErrorNotebook({ userId, items, subjects }: Props) {
             </p>
           </div>
         ) : (
-          <div className="max-w-3xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg overflow-hidden">
+          <div className="max-w-3xl mx-auto min-w-0 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg overflow-hidden">
             <div className="flex items-center justify-between px-6 py-4 bg-slate-50 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300">
@@ -386,7 +394,7 @@ export default function ErrorNotebook({ userId, items, subjects }: Props) {
               return (
                 <article
                   key={item.questionId}
-                  className={`rounded-2xl border bg-white dark:bg-slate-900 p-5 md:p-6 shadow-sm transition ${
+                  className={`min-w-0 overflow-hidden rounded-2xl border bg-white dark:bg-slate-900 p-4 sm:p-5 md:p-6 shadow-sm transition ${
                     isMastered
                       ? 'border-emerald-200/80 dark:border-emerald-900/50 opacity-85'
                       : 'border-slate-200 dark:border-slate-800'

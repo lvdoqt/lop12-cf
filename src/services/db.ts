@@ -1,5 +1,7 @@
 import { isMockModeForEnv, supabase, createAdminSupabase, createServerSupabase } from '../lib/supabase';
-import { calculateEffectiveQuestionCount, canStudentViewDetailedAnswers } from '../lib/exam';
+import { buildShuffledExam, calculateEffectiveQuestionCount, canStudentViewDetailedAnswers } from '../lib/exam';
+import { mulberry32, uuidToSeed } from '../lib/random';
+import { isDynamicQuestion, instantiateDynamicTemplate } from '../lib/dynamic-quiz';
 import { extractMentionedNames as extractMentionNames } from '../lib/forum-security';
 import { toPgVector } from '../lib/forum-embeddings';
 import type { Subject, Question, Answer, Exam, Attempt, User, Blog, Comment, Course, CourseLesson, CourseEnrollment, LessonProgress, Category, CourseLessonQuiz, VideoQuizResponse, CourseLessonReviewQuestion, CourseLessonReviewAttempt, CourseLessonReviewAnswer, CourseLearningStatistic, LearnerSkillMastery, UserCourseInsights, TeacherNotice, Class, ClassMember, ClassAssignment, ClassAssignmentView, PadletBoard, PadletNote, PadletComment, PadletColor, PadletTheme, PadletLayoutMode, PadletColumn, ForumCategory, ForumThread, ForumPost, ForumAuthor, ForumThreadQuery, ForumStats, ForumReaction, ForumReactionKind, ForumInteractionState, ForumNotification, ForumReport, ForumReportReason, ForumReportStatus, ForumUserStat, ForumAnalytics, ForumThreadPage } from '../types';
@@ -2422,12 +2424,52 @@ export const db = {
 
       const { data: questionRows } = await client
         .from('questions')
-        .select('id, content, image_url, options, metadata')
+        .select('id, content, image_url, options, metadata, answer, type')
         .in('id', questionIds);
 
       const qMap = new Map<string, any>();
       for (const q of (questionRows || []) as any[]) {
         qMap.set(q.id, q);
+      }
+
+      // Render câu hỏi biến động theo đúng seed của lần làm bài (attempt_id)
+      const dynamicSyntaxRe = /![a-zA-Z_][a-zA-Z0-9_]*(?::[^!]+|#[^!]+)?!|\{tinh:/i;
+      const needsDynamicRender = (q: any): boolean => {
+        if (!q) return false;
+        if (isDynamicQuestion(q)) return true;
+        return dynamicSyntaxRe.test(
+          `${q.content || ''} ${JSON.stringify(q.options || '')} ${q.metadata?.explanation || ''}`
+        );
+      };
+
+      const dynamicAttemptExamMap = new Map<string, { examId: string; settings: any }>();
+      for (const { row } of grouped.values()) {
+        const q = qMap.get(row.question_id);
+        if (!needsDynamicRender(q)) continue;
+        const att = allowedAttemptsMap.get(row.attempt_id);
+        const exam = att?.exam;
+        if (exam?.id && !dynamicAttemptExamMap.has(row.attempt_id)) {
+          dynamicAttemptExamMap.set(row.attempt_id, { examId: String(exam.id), settings: exam.settings });
+        }
+      }
+
+      const resolvedByAttemptQuestion = new Map<string, any>();
+      if (dynamicAttemptExamMap.size > 0) {
+        const uniqueExamIds = Array.from(new Set(Array.from(dynamicAttemptExamMap.values()).map(v => v.examId)));
+        const examQuestionsPairs = await Promise.all(
+          uniqueExamIds.map(async (examId) => [examId, await db.getQuestionsByExamId(examId)] as const)
+        );
+        const examQuestionsMap = new Map(examQuestionsPairs);
+
+        for (const [attemptId, { examId, settings }] of dynamicAttemptExamMap.entries()) {
+          const examQuestions = examQuestionsMap.get(examId);
+          if (!examQuestions || examQuestions.length === 0) continue;
+          const prng = mulberry32(uuidToSeed(attemptId));
+          const resolvedList = buildShuffledExam(examQuestions, prng, settings);
+          for (const rq of resolvedList) {
+            resolvedByAttemptQuestion.set(`${attemptId}:${rq.id}`, rq);
+          }
+        }
       }
 
       return Array.from(grouped.values())
@@ -2437,13 +2479,48 @@ export const db = {
           const subject = exam?.subject;
           const q = qMap.get(row.question_id);
           const meta = (q?.metadata || {}) as Record<string, any>;
+          const questionType = String(row.question_type || q?.type || meta.type || 'mcq');
+
+          let content = String(q?.content || 'Nội dung câu hỏi đã được cập nhật hoặc xóa.');
+          let options = q?.options || null;
+          let explanation: string | null = meta.explanation ? String(meta.explanation) : null;
+
+          const resolved = resolvedByAttemptQuestion.get(`${row.attempt_id}:${row.question_id}`);
+          if (resolved && isDynamicQuestion(resolved)) {
+            content = String(resolved.content || content);
+            if (questionType !== 'sa' && Array.isArray(resolved.answers) && resolved.answers.length > 0) {
+              options = resolved.answers.map((a: any) => a.content);
+            } else if (resolved.options) {
+              options = resolved.options;
+            }
+            const resolvedExp = resolved.explanation ?? resolved.metadata?.explanation;
+            if (resolvedExp) explanation = String(resolvedExp);
+          } else if (needsDynamicRender(q)) {
+            const rawOpts = Array.isArray(q?.options)
+              ? q.options.map((o: any) => (typeof o === 'string' ? o : String(o?.content || '')))
+              : [];
+            const rendered = instantiateDynamicTemplate(
+              {
+                type: questionType,
+                content,
+                options: rawOpts,
+                answer: q?.answer ?? null,
+                explanation,
+              },
+              mulberry32(uuidToSeed(`${row.attempt_id}:${row.question_id}`))
+            );
+            content = rendered.content;
+            if (rawOpts.length > 0) options = rendered.options;
+            if (rendered.explanation) explanation = rendered.explanation;
+          }
+
           return {
             questionId: String(row.question_id),
-            content: String(q?.content || 'Nội dung câu hỏi đã được cập nhật hoặc xóa.'),
+            content,
             imageUrl: q?.image_url || null,
-            questionType: String(row.question_type || meta.type || 'mcq'),
-            options: q?.options || null,
-            explanation: meta.explanation ? String(meta.explanation) : null,
+            questionType,
+            options,
+            explanation,
             selectedLabel: String(row.selected_label || 'Bỏ trống'),
             correctLabel: String(row.correct_label || '—'),
             wrongCount: count,
