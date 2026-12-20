@@ -56,7 +56,9 @@ export function createServerSupabase(runtimeEnv?: Record<string, string | undefi
 export function createAdminSupabase(runtimeEnv?: Record<string, string | undefined>) {
   const url = resolveEnv('PUBLIC_SUPABASE_URL', runtimeEnv) || _SUPABASE_URL_DEFAULT;
   const anonKey = resolveEnv('PUBLIC_SUPABASE_ANON_KEY', runtimeEnv) || _SUPABASE_ANON_KEY_DEFAULT;
-  const svcKey = resolveEnv('SUPABASE_SERVICE_ROLE_KEY', runtimeEnv);
+  // Local dev: Vite loads .env into import.meta.env (not process.env). Static access is
+  // server-only: non-PUBLIC_ vars are never inlined into client bundles.
+  const svcKey = resolveEnv('SUPABASE_SERVICE_ROLE_KEY', runtimeEnv) || (import.meta.env.SUPABASE_SERVICE_ROLE_KEY as string | undefined) || '';
 
   if (!svcKey || svcKey.includes('placeholder')) {
     console.warn('[createAdminSupabase] No service role key — falling back to anon client. RLS applies.');

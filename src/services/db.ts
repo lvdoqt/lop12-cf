@@ -4141,7 +4141,7 @@ export const db = {
     if (!client) return [];
     const { data, error } = await client
       .from('class_members')
-      .select('*, user:users(id, email, fullname, avatar_url, role)')
+      .select('*, user:users(id, email, fullname, avatar_url, role, class_name, sbd)')
       .eq('class_id', classId)
       .order('joined_at', { ascending: true });
     if (error) { console.error('[db.getClassMembers] error:', error); return []; }
@@ -4231,6 +4231,112 @@ export const db = {
       }
     }
     return { added, skipped };
+  },
+
+  /** Sửa thông tin học sinh (chỉ role student). Có thể đổi email và đặt lại mật khẩu. */
+  async updateStudentInfo(
+    userId: string,
+    input: { fullname?: string; class_name?: string; sbd?: string; email?: string; password?: string }
+  ): Promise<void> {
+    const patch: Record<string, string | null> = {};
+    if (input.fullname !== undefined) patch.fullname = input.fullname.trim();
+    if (input.class_name !== undefined) patch.class_name = input.class_name.trim() || null;
+    if (input.sbd !== undefined) patch.sbd = input.sbd.trim() || null;
+    const email = input.email?.trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Email không hợp lệ.');
+    if (input.password && input.password.length < 6) throw new Error('Mật khẩu tối thiểu 6 ký tự.');
+
+    if (isInMockMode()) {
+      const u = mockUsers.find(x => x.id === userId);
+      if (!u || u.role !== 'student') throw new Error('Không tìm thấy học sinh.');
+      Object.assign(u, patch);
+      if (email) u.email = email;
+      return;
+    }
+
+    const client = adminClient();
+    if (!client) throw new Error('Admin client unavailable.');
+    const { data: target } = await client.from('users').select('id, role, email').eq('id', userId).maybeSingle();
+    if (!target || target.role !== 'student') throw new Error('Không tìm thấy học sinh.');
+
+    const authUpdate: Record<string, any> = {};
+    if (email && email !== (target.email || '').toLowerCase()) { authUpdate.email = email; authUpdate.email_confirm = true; patch.email = email; }
+    if (input.password) authUpdate.password = input.password;
+    if (Object.keys(authUpdate).length) {
+      const { error } = await client.auth.admin.updateUserById(userId, authUpdate);
+      if (error) throw new Error(error.message);
+    }
+    if (Object.keys(patch).length) {
+      const { error } = await client.from('users').update(patch).eq('id', userId);
+      if (error) throw new Error(error.message);
+    }
+  },
+
+  /**
+   * Tạo (hoặc tìm sẵn) tài khoản học sinh theo email rồi thêm vào lớp.
+   * - Email đã tồn tại (đăng ký ở trang chủ / Google): chỉ thêm vào lớp, KHÔNG đổi mật khẩu.
+   * - Email chưa có: tạo tài khoản Supabase Auth (đã xác nhận email) với mật khẩu cho trước.
+   */
+  async createStudentInClass(
+    classId: string,
+    input: { email: string; fullname?: string; password?: string; className?: string }
+  ): Promise<{ status: 'created' | 'existing'; userId: string }> {
+    const email = (input.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Email không hợp lệ.');
+    const fullname = (input.fullname || '').trim();
+    const className = (input.className || '').trim();
+
+    if (isInMockMode()) {
+      let user = mockUsers.find(u => u.email.toLowerCase() === email);
+      const status = user ? 'existing' : 'created';
+      if (!user) {
+        user = {
+          id: 'mock-user-' + Math.random().toString(36).slice(2, 10),
+          email,
+          fullname: fullname || email.split('@')[0],
+          role: 'student',
+          avatar_url: '',
+          class_name: className || null,
+          created_at: new Date().toISOString(),
+        } as User;
+        mockUsers.push(user);
+      }
+      await db.addClassMember(classId, user.id);
+      return { status, userId: user.id };
+    }
+
+    const client = adminClient();
+    if (!client) throw new Error('Admin client unavailable.');
+
+    const { data: existing } = await client.from('users').select('id, fullname, class_name').eq('email', email).maybeSingle();
+    if (existing) {
+      const patch: Record<string, string> = {};
+      if (className && !existing.class_name) patch.class_name = className;
+      if (fullname && !existing.fullname) patch.fullname = fullname;
+      if (Object.keys(patch).length) await client.from('users').update(patch).eq('id', existing.id);
+      await db.addClassMember(classId, existing.id);
+      return { status: 'existing', userId: existing.id };
+    }
+
+    const password = input.password || '';
+    if (password.length < 6) throw new Error('Mật khẩu tối thiểu 6 ký tự.');
+
+    const { data: created, error } = await client.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { fullname: fullname || email.split('@')[0], class_name: className || null },
+    });
+    if (error || !created?.user) throw new Error(error?.message || 'Không tạo được tài khoản.');
+    const userId = created.user.id;
+
+    // Trigger handle_new_user thường tạo sẵn dòng public.users; upsert để chắc chắn có đủ thông tin.
+    await client.from('users').upsert(
+      [{ id: userId, email, fullname: fullname || email.split('@')[0], role: 'student', class_name: className || null }],
+      { onConflict: 'id' }
+    );
+    await db.addClassMember(classId, userId);
+    return { status: 'created', userId };
   },
 
   // --------------------------------------------------------------------------

@@ -1,4 +1,4 @@
----
+﻿---
 interface Props {
   type?: 'line' | 'bar';
   labels: string[];
@@ -6,12 +6,13 @@ interface Props {
   label: string;
   id?: string;
   suggestedMax?: number;
+  compact?: boolean;
 }
 
-const { type = 'line', labels, data, label, id = 'chart-' + Date.now(), suggestedMax = 10 } = Astro.props;
+const { type = 'line', labels, data, label, id = 'chart-' + Date.now(), suggestedMax = 10, compact = false } = Astro.props;
 ---
 
-<div class="relative w-full h-64 md:h-72 bg-white dark:bg-slate-900 border border-gray-250 dark:border-slate-800/80 rounded-2xl p-4 shadow-sm">
+<div class={`relative w-full ${compact ? 'h-44 md:h-48 p-3' : 'h-64 md:h-72 p-4'} bg-white dark:bg-slate-900 border border-gray-250 dark:border-slate-800/80 rounded-2xl shadow-sm`}>
   <canvas id={id}></canvas>
 </div>
 
@@ -144,3 +145,4 @@ const { type = 'line', labels, data, label, id = 'chart-' + Date.now(), suggeste
   // Listen for view transitions or document changes
   document.addEventListener('astro:page-load', initCharts);
 </script>
+

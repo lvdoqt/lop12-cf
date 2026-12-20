@@ -190,7 +190,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
               </svg>
               + Thêm học sinh
             </button>
-            <label class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 transition cursor-pointer" title="Tải file CSV danh sách email học sinh lên">
+            <label class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 transition cursor-pointer" title="Cột: STT, Họ tên, Lớp, Mail, Mật khẩu">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
               </svg>
@@ -201,7 +201,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
               href={withBase('/sample-students.csv')}
               download="mau_danh_sach_hoc_sinh.csv"
               class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:text-indigo-600 dark:text-slate-300 dark:hover:text-indigo-400 border border-gray-250 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition"
-              title="Tải về file CSV mẫu định dạng email, fullname"
+              title="Tải về file CSV mẫu: STT, Họ tên, Lớp, Mail, Mật khẩu"
             >
               <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -224,8 +224,9 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
                   <th class="px-4 py-3">#</th>
                   <th class="px-4 py-3">Họ và tên</th>
                   <th class="px-4 py-3 hidden md:table-cell">Email</th>
+                  <th class="px-4 py-3 hidden lg:table-cell">Lớp</th>
                   <th class="px-4 py-3 hidden lg:table-cell">Ngày thêm</th>
-                  <th class="px-4 py-3 text-right">Xóa</th>
+                  <th class="px-4 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 dark:divide-slate-800/60">
@@ -241,8 +242,22 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
                       </div>
                     </td>
                     <td class="px-4 py-3 hidden md:table-cell text-gray-500 dark:text-slate-400">{m.user?.email || '—'}</td>
+                    <td class="px-4 py-3 hidden lg:table-cell text-gray-500 dark:text-slate-400 text-xs">{m.user?.class_name || '—'}</td>
                     <td class="px-4 py-3 hidden lg:table-cell text-gray-400 dark:text-slate-500 text-xs">{new Date(m.joined_at).toLocaleDateString('vi-VN')}</td>
-                    <td class="px-4 py-3 text-right">
+                    <td class="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        class="edit-member-btn p-1.5 rounded-lg text-gray-300 dark:text-slate-600 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/20 transition"
+                        data-user-id={m.user_id}
+                        data-fullname={m.user?.fullname || ''}
+                        data-email={m.user?.email || ''}
+                        data-class-name={m.user?.class_name || ''}
+                        data-sbd={m.user?.sbd || ''}
+                        title="Sửa thông tin"
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536M9 13l6.768-6.768a2 2 0 112.828 2.828L11.828 15.828a2 2 0 01-1.414.586H9v-2.414a2 2 0 01.586-1.414z" />
+                        </svg>
+                      </button>
                       <button
                         class="remove-member-btn p-1.5 rounded-lg text-gray-300 dark:text-slate-600 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition"
                         data-user-id={m.user_id}
@@ -501,7 +516,54 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         ))}
       </div>
       <p id="add-member-status" class="mt-3 text-sm text-center font-medium text-emerald-600 dark:text-emerald-400 hidden"></p>
+
+      <form id="form-new-student" class="mt-5 pt-4 border-t border-gray-100 dark:border-slate-800 space-y-2.5">
+        <p class="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">Hoặc tạo học sinh mới</p>
+        <input id="new-fullname" type="text" placeholder="Họ và tên" required class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <div class="grid grid-cols-2 gap-2.5">
+          <input id="new-email" type="email" placeholder="Email / Gmail" required class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <input id="new-classname" type="text" placeholder="Lớp (VD: 12A1)" value={cls.name} class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <input id="new-password" type="text" placeholder="Mật khẩu (tối thiểu 6 ký tự)" minlength="6" required class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <p class="text-[11px] text-gray-400 dark:text-slate-500">Nếu email đã đăng ký (trang chủ/Google), học sinh chỉ được thêm vào lớp, mật khẩu cũ giữ nguyên.</p>
+        <button type="submit" id="btn-create-student" class="w-full px-4 py-2.5 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition disabled:opacity-60">Tạo & thêm vào lớp</button>
+      </form>
     </div>
+  </div>
+
+  <!-- ── Modal: Sửa học sinh ── -->
+  <div id="modal-edit-student" class="fixed inset-0 z-50 flex items-center justify-center p-4 hidden" role="dialog" aria-modal="true">
+    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" id="modal-edit-student-backdrop"></div>
+    <form id="form-edit-student" class="relative bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-6 animate-modal-in space-y-3">
+      <h2 class="text-lg font-bold text-gray-900 dark:text-white">Sửa thông tin học sinh</h2>
+      <input type="hidden" id="edit-user-id" />
+      <div>
+        <label class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Họ và tên</label>
+        <input id="edit-fullname" type="text" required class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Email</label>
+        <input id="edit-email" type="email" required class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <div>
+          <label class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Lớp</label>
+          <input id="edit-classname" type="text" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Số báo danh</label>
+          <input id="edit-sbd" type="text" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Mật khẩu mới (để trống nếu không đổi)</label>
+        <input id="edit-password" type="text" minlength="6" autocomplete="off" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+      <div class="flex justify-end gap-3 pt-2">
+        <button type="button" id="btn-cancel-edit" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 transition">Hủy</button>
+        <button type="submit" id="btn-save-edit" class="px-5 py-2.5 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition disabled:opacity-60">Lưu</button>
+      </div>
+    </form>
   </div>
 
   <!-- ── Modal: Giao bài ──────────────────────────────────────────────────── -->
@@ -688,7 +750,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         btn.disabled = true;
         btn.textContent = '...';
         try {
-          const res = await fetch((window.withBase || ((p: string) => p))(`/api/classes/${classId}/members`), {
+          const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/members`), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ userId }),
@@ -712,6 +774,71 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
       });
     });
 
+    // ── Create new student ─────────────────────────────────────────────────────
+    document.getElementById('form-new-student')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-create-student');
+      btn.disabled = true;
+      btn.textContent = 'Đang tạo...';
+      try {
+        const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/members`), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullname: document.getElementById('new-fullname').value,
+            email: document.getElementById('new-email').value,
+            class_name: document.getElementById('new-classname').value,
+            password: document.getElementById('new-password').value,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok) { window.location.reload(); }
+        else { alert(data.error || 'Lỗi tạo học sinh.'); }
+      } catch { alert('Lỗi kết nối.'); }
+      btn.disabled = false;
+      btn.textContent = 'Tạo & thêm vào lớp';
+    });
+
+    // ── Edit student ──
+    document.querySelectorAll('.edit-member-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.getElementById('edit-user-id').value = btn.dataset.userId;
+        document.getElementById('edit-fullname').value = btn.dataset.fullname || '';
+        document.getElementById('edit-email').value = btn.dataset.email || '';
+        document.getElementById('edit-classname').value = btn.dataset.className || '';
+        document.getElementById('edit-sbd').value = btn.dataset.sbd || '';
+        document.getElementById('edit-password').value = '';
+        openModal('modal-edit-student');
+      });
+    });
+    document.getElementById('btn-cancel-edit')?.addEventListener('click', () => closeModal('modal-edit-student'));
+    document.getElementById('modal-edit-student-backdrop')?.addEventListener('click', () => closeModal('modal-edit-student'));
+    document.getElementById('form-edit-student')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-save-edit');
+      btn.disabled = true;
+      btn.textContent = 'Đang lưu...';
+      try {
+        const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/members`), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: document.getElementById('edit-user-id').value,
+            fullname: document.getElementById('edit-fullname').value,
+            email: document.getElementById('edit-email').value,
+            class_name: document.getElementById('edit-classname').value,
+            sbd: document.getElementById('edit-sbd').value,
+            password: document.getElementById('edit-password').value,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok) { window.location.reload(); }
+        else { alert(data.error || 'Lỗi lưu thông tin.'); }
+      } catch { alert('Lỗi kết nối.'); }
+      btn.disabled = false;
+      btn.textContent = 'Lưu';
+    });
+
     // ── Remove member ──────────────────────────────────────────────────────────
     document.querySelectorAll('.remove-member-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -719,7 +846,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         const userName = btn.dataset.userName;
         if (!confirm(`Xóa "${userName}" khỏi lớp?`)) return;
         try {
-          const res = await fetch((window.withBase || ((p: string) => p))(`/api/classes/${classId}/members`), {
+          const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/members`), {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ userId }),
@@ -751,13 +878,13 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
       const fd = new FormData();
       fd.append('file', file);
       try {
-        const res = await fetch((window.withBase || ((p: string) => p))(`/api/classes/${classId}/import-csv`), { method: 'POST', body: fd });
+        const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/import-csv`), { method: 'POST', body: fd });
         const data = await res.json();
         if (res.ok) {
-          const msg = `✅ Đã thêm ${data.added} học sinh.${data.skipped.length > 0 ? ` Bỏ qua (chưa đăng ký): ${data.skipped.join(', ')}` : ''}`;
+          const errs = data.errors || []; const msg = `✅ Tạo mới ${data.created} tài khoản, thêm ${data.existing} học sinh đã có tài khoản.` + (errs.length > 0 ? ` ⚠️ Lỗi ${errs.length} dòng: ` + errs.map(x => `dòng ${x.line} (${x.email}): ${x.error}`).join('; ') : '');
           resultEl.textContent = msg;
           resultEl.className = 'px-4 py-3 border-t border-gray-100 dark:border-slate-800 text-sm font-medium text-emerald-600 dark:text-emerald-400';
-          setTimeout(() => window.location.reload(), 2000);
+          if (errs.length === 0) setTimeout(() => window.location.reload(), 2000);
         } else {
           resultEl.textContent = `❌ ${data.error}`;
           resultEl.className = 'px-4 py-3 border-t border-gray-100 dark:border-slate-800 text-sm font-medium text-rose-500';
@@ -864,7 +991,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
       const note = document.getElementById('assign-note').value;
 
       try {
-        const res = await fetch((window.withBase || ((p: string) => p))(`/api/classes/${classId}/assignments`), {
+        const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/assignments`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -901,7 +1028,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         const title = btn.dataset.title;
         if (!confirm(`Xóa bài giao "${title}"?`)) return;
         try {
-          const res = await fetch((window.withBase || ((p: string) => p))(`/api/classes/${classId}/assignments`), {
+          const res = await fetch((window.withBase || (function (p) { return p; }))(`/api/classes/${classId}/assignments`), {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ assignmentId: id }),

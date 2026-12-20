@@ -445,7 +445,7 @@ export interface ClassMember {
   user_id: string;
   joined_at: string;
   /** Joined user info */
-  user?: Pick<User, 'id' | 'email' | 'fullname' | 'avatar_url' | 'role'>;
+  user?: Pick<User, 'id' | 'email' | 'fullname' | 'avatar_url' | 'role'> & Partial<Pick<User, 'class_name' | 'sbd'>>;
 }
 
 export interface ClassAssignment {
@@ -474,7 +474,7 @@ export interface ClassAssignmentView {
   youtube_views: number;
   last_viewed_at: string;
   created_at?: string;
-  user?: Pick<User, 'id' | 'email' | 'fullname' | 'avatar_url' | 'role'>;
+  user?: Pick<User, 'id' | 'email' | 'fullname' | 'avatar_url' | 'role'> & Partial<Pick<User, 'class_name' | 'sbd'>>;
 }
 
 // ---------------------------------------------------------------------------

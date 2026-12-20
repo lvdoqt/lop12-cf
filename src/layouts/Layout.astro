@@ -123,8 +123,8 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Lớp 12 LMS" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="manifest" href={`${base}/manifest.webmanifest`} />
+    <link rel="apple-touch-icon" href={`${base}/icons/apple-touch-icon.png`} />
 
     <!-- App Base Path for client scripts & fetch calls -->
     <script is:inline define:vars={{ globalBaseUrl: base ? base.replace(/\/+$/, '') : '' }}>
@@ -398,19 +398,15 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
     {!examMode && (
       <div
         id="pwa-install-banner"
-        class="hidden fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-40 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-2xl p-4 flex items-center gap-3"
+        class="hidden fixed left-3 right-3 sm:left-auto sm:right-4 sm:max-w-xs z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-3 py-2 items-center gap-2"
+        style="bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);"
+        role="region"
+        aria-label="Cài ứng dụng"
       >
-        <div class="w-10 h-10 rounded-xl bg-blue-600 text-white font-black flex items-center justify-center shrink-0">L</div>
-        <div class="min-w-0 flex-1">
-          <p class="text-xs font-extrabold text-slate-900 dark:text-white">Cài Lớp 12 LMS lên điện thoại</p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Mở nhanh, học mượt như app riêng.</p>
-        </div>
-        <button id="pwa-install-btn" type="button" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0 transition">
-          Cài đặt
-        </button>
-        <button id="pwa-install-close" type="button" class="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200" aria-label="Đóng">
-          ✕
-        </button>
+        <div class="w-8 h-8 rounded-lg bg-blue-600 text-white text-[10px] font-black flex items-center justify-center shrink-0">L12</div>
+        <p id="pwa-install-text" class="min-w-0 flex-1 text-[11px] leading-snug text-slate-600 dark:text-slate-300">Cài Lớp 12 LMS để mở nhanh từ màn hình chính.</p>
+        <button id="pwa-install-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shrink-0 transition">Cài</button>
+        <button id="pwa-install-close" type="button" class="w-8 h-8 -mr-1 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0" aria-label="Đóng">✕</button>
       </div>
     )}
 
@@ -426,35 +422,68 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
         var banner = document.getElementById('pwa-install-banner');
         var installBtn = document.getElementById('pwa-install-btn');
         var closeBtn = document.getElementById('pwa-install-close');
+        var textEl = document.getElementById('pwa-install-text');
         if (!banner || !installBtn || !closeBtn) return;
 
+        // Đã cài / đang chạy như app -> không nhắc
+        var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+        if (standalone) return;
+
         var DISMISS_KEY = 'lop12_pwa_dismiss_until';
+        var VISITS_KEY = 'lop12_pwa_visits';
+        var SHOW_AFTER_MS = 25000; // chỉ nhắc sau khi học sinh đã dùng một lúc
         try {
-          var until = Number(localStorage.getItem(DISMISS_KEY) || '0');
-          if (until > Date.now()) return;
+          if (Number(localStorage.getItem(DISMISS_KEY) || '0') > Date.now()) return;
+          // Đếm số buổi truy cập (mỗi tab/phiên 1 lần); nhắc từ buổi thứ 2
+          if (!sessionStorage.getItem('lop12_pwa_counted')) {
+            sessionStorage.setItem('lop12_pwa_counted', '1');
+            localStorage.setItem(VISITS_KEY, String(Number(localStorage.getItem(VISITS_KEY) || '0') + 1));
+          }
+          if (Number(localStorage.getItem(VISITS_KEY) || '0') < 2) return;
         } catch (e) {}
+
+        function dismiss(days) {
+          banner.classList.add('hidden');
+          banner.classList.remove('flex');
+          try { localStorage.setItem(DISMISS_KEY, String(Date.now() + days * 24 * 60 * 60 * 1000)); } catch (e) {}
+        }
+        function show() {
+          banner.classList.remove('hidden');
+          banner.classList.add('flex');
+        }
+        closeBtn.addEventListener('click', function () { dismiss(30); });
+
+        var ua = window.navigator.userAgent || '';
+        var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        var isSafari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|GSA/.test(ua);
+
+        if (isIOS) {
+          // iOS không có sự kiện cài đặt: hướng dẫn thủ công (Safari mới thêm được vào Màn hình chính)
+          if (textEl) {
+            textEl.innerHTML = isSafari
+              ? 'Cài app: bấm <b>Chia sẻ</b> <span aria-hidden="true">⬆️</span> rồi chọn <b>Thêm vào MH chính</b>.'
+              : 'Cài app: mở trang này bằng <b>Safari</b>, bấm <b>Chia sẻ</b> rồi <b>Thêm vào MH chính</b>.';
+          }
+          installBtn.classList.add('hidden');
+          setTimeout(show, SHOW_AFTER_MS);
+          return;
+        }
 
         var deferredPrompt = null;
         window.addEventListener('beforeinstallprompt', function (e) {
           e.preventDefault();
           deferredPrompt = e;
-          banner.classList.remove('hidden');
+          setTimeout(function () { if (deferredPrompt) show(); }, SHOW_AFTER_MS);
         });
+        window.addEventListener('appinstalled', function () { banner.classList.add('hidden'); banner.classList.remove('flex'); });
 
         installBtn.addEventListener('click', function () {
           if (!deferredPrompt) return;
           deferredPrompt.prompt();
           deferredPrompt.userChoice.finally(function () {
             deferredPrompt = null;
-            banner.classList.add('hidden');
+            dismiss(30);
           });
-        });
-
-        closeBtn.addEventListener('click', function () {
-          banner.classList.add('hidden');
-          try {
-            localStorage.setItem(DISMISS_KEY, String(Date.now() + 7 * 24 * 60 * 60 * 1000));
-          } catch (e) {}
         });
       })();
     </script>
