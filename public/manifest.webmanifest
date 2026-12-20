@@ -1,0 +1,38 @@
+{
+  "name": "Lớp 12 LMS — Ôn thi THPT & V-SAT",
+  "short_name": "Lớp 12 LMS",
+  "description": "Nền tảng học lý thuyết, luyện đề thi thử THPT, ĐGNL và V-SAT miễn phí cho học sinh lớp 12.",
+  "lang": "vi",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#1E1E38",
+  "background_color": "#0F172A",
+  "categories": ["education"],
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Lý thuyết 12",
+      "short_name": "Lý thuyết",
+      "url": "./ly-thuyet"
+    },
+    {
+      "name": "Đề thi thử",
+      "short_name": "Đề thi",
+      "url": "./de-thi"
+    },
+    {
+      "name": "Sổ tay lỗi sai",
+      "short_name": "Lỗi sai",
+      "url": "./so-tay-loi-sai"
+    }
+  ]
+}

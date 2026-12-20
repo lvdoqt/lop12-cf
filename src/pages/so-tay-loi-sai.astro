@@ -1,0 +1,43 @@
+---
+import Layout from '../layouts/Layout.astro';
+import ErrorNotebook from '../components/ErrorNotebook';
+import { db } from '../services/db';
+
+export const prerender = false;
+
+const user = Astro.locals.user;
+if (!user) {
+  return Astro.redirect('/login?redirect=/so-tay-loi-sai');
+}
+
+const [wrongAnswers, subjects] = await Promise.all([
+  db.getStudentWrongAnswers(user.id, 120),
+  db.getSubjects(),
+]);
+---
+
+<Layout title="Sổ tay lỗi sai" noindex={true} showAds={false}>
+  <div class="max-w-5xl mx-auto space-y-6">
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div>
+        <a href="/dashboard" class="inline-flex items-center text-xs font-bold uppercase tracking-wider text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition mb-2">
+          ← Bảng điều khiển
+        </a>
+        <h1 class="text-2xl md:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+          📒 Sổ tay lỗi sai
+        </h1>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">
+          Tự động tổng hợp các câu bạn làm sai từ những đề thi đã mở đáp án để ôn tập lại theo dạng Flashcard hoặc danh sách.
+        </p>
+      </div>
+      <a
+        href="/de-thi"
+        class="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition shrink-0"
+      >
+        Làm thêm đề mới →
+      </a>
+    </div>
+
+    <ErrorNotebook client:load userId={user.id} items={wrongAnswers} subjects={subjects} />
+  </div>
+</Layout>

@@ -1,0 +1,101 @@
+---
+import Layout from '../../layouts/Layout.astro';
+
+export const prerender = false;
+---
+
+<Layout title="Đang xác thực Google" showSidebar={false} showAds={false} noindex={true}>
+  <div class="min-h-[calc(100vh-12rem)] flex items-center justify-center px-4 py-12">
+    <div class="max-w-sm w-full rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-xl shadow-indigo-500/5 space-y-4">
+      <div id="oauth-spinner" class="mx-auto w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+        <svg class="w-6 h-6 animate-spin" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+        </svg>
+      </div>
+      <h1 id="oauth-title" class="text-lg font-extrabold text-slate-900 dark:text-white">Đang đăng nhập bằng Google...</h1>
+      <p id="oauth-status" class="text-sm text-slate-500 dark:text-slate-400">
+        Vui lòng đợi trong giây lát, hệ thống đang thiết lập phiên học tập của bạn.
+      </p>
+      <a id="oauth-retry" href="/login" class="hidden inline-flex items-center justify-center px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold transition">
+        Quay lại trang đăng nhập
+      </a>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  import { supabase } from '../../lib/supabase';
+
+  function getSafeNext(raw: string | null): string {
+    if (!raw) return '/dashboard';
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+      return '/dashboard';
+    }
+    return trimmed;
+  }
+
+  function toLoginWithError(err: string, desc: string) {
+    const withBase = (window as any).withBase || ((p: string) => p);
+    const params = new URLSearchParams({ error: err, error_description: desc });
+    window.location.replace(withBase(`/login?${params.toString()}`));
+  }
+
+  async function finalizeOAuth() {
+    const statusEl = document.getElementById('oauth-status');
+    const titleEl = document.getElementById('oauth-title');
+    const retryEl = document.getElementById('oauth-retry');
+    const spinnerEl = document.getElementById('oauth-spinner');
+    const withBase = (window as any).withBase || ((p: string) => p);
+
+    const url = new URL(window.location.href);
+    const errParam = url.searchParams.get('error');
+    const errDesc = url.searchParams.get('error_description') || '';
+    if (errParam) {
+      toLoginWithError(errParam, errDesc || 'Đăng nhập Google bị hủy hoặc không thành công.');
+      return;
+    }
+
+    const nextPath = getSafeNext(url.searchParams.get('next'));
+    const code = url.searchParams.get('code');
+
+    try {
+      if (code) {
+        const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+        if (exchangeError) {
+          throw exchangeError;
+        }
+      }
+
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !session?.access_token) {
+        throw new Error(sessionError?.message || 'Không tìm thấy phiên đăng nhập Google hợp lệ.');
+      }
+
+      const res = await fetch(withBase('/api/auth/session'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error('Không thể lưu phiên đăng nhập trên máy chủ.');
+      }
+
+      window.location.replace(withBase(nextPath));
+    } catch (e: any) {
+      const msg = e?.message || 'Đã xảy ra lỗi khi xác thực với Google.';
+      if (titleEl) titleEl.textContent = 'Xác thực chưa thành công';
+      if (statusEl) statusEl.textContent = msg;
+      spinnerEl?.classList.add('hidden');
+      retryEl?.classList.remove('hidden');
+      setTimeout(() => toLoginWithError('google_auth_failed', msg), 2200);
+    }
+  }
+
+  finalizeOAuth();
+</script>

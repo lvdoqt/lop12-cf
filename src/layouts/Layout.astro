@@ -120,6 +120,11 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="generator" content={Astro.generator} />
     <meta name="theme-color" content="#1E1E38" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Lớp 12 LMS" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
 
     <!-- App Base Path for client scripts & fetch calls -->
     <script is:inline define:vars={{ globalBaseUrl: base ? base.replace(/\/+$/, '') : '' }}>
@@ -388,6 +393,70 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
           });
         }
       });
+    </script>
+
+    {!examMode && (
+      <div
+        id="pwa-install-banner"
+        class="hidden fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-40 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-2xl p-4 flex items-center gap-3"
+      >
+        <div class="w-10 h-10 rounded-xl bg-blue-600 text-white font-black flex items-center justify-center shrink-0">L</div>
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-extrabold text-slate-900 dark:text-white">Cài Lớp 12 LMS lên điện thoại</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Mở nhanh, học mượt như app riêng.</p>
+        </div>
+        <button id="pwa-install-btn" type="button" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0 transition">
+          Cài đặt
+        </button>
+        <button id="pwa-install-close" type="button" class="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200" aria-label="Đóng">
+          ✕
+        </button>
+      </div>
+    )}
+
+    <script is:inline>
+      (function () {
+        if ('serviceWorker' in navigator) {
+          window.addEventListener('load', function () {
+            var swUrl = (window.withBase ? window.withBase('/sw.js') : '/sw.js');
+            navigator.serviceWorker.register(swUrl).catch(function () {});
+          });
+        }
+
+        var banner = document.getElementById('pwa-install-banner');
+        var installBtn = document.getElementById('pwa-install-btn');
+        var closeBtn = document.getElementById('pwa-install-close');
+        if (!banner || !installBtn || !closeBtn) return;
+
+        var DISMISS_KEY = 'lop12_pwa_dismiss_until';
+        try {
+          var until = Number(localStorage.getItem(DISMISS_KEY) || '0');
+          if (until > Date.now()) return;
+        } catch (e) {}
+
+        var deferredPrompt = null;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          deferredPrompt = e;
+          banner.classList.remove('hidden');
+        });
+
+        installBtn.addEventListener('click', function () {
+          if (!deferredPrompt) return;
+          deferredPrompt.prompt();
+          deferredPrompt.userChoice.finally(function () {
+            deferredPrompt = null;
+            banner.classList.add('hidden');
+          });
+        });
+
+        closeBtn.addEventListener('click', function () {
+          banner.classList.add('hidden');
+          try {
+            localStorage.setItem(DISMISS_KEY, String(Date.now() + 7 * 24 * 60 * 60 * 1000));
+          } catch (e) {}
+        });
+      })();
     </script>
   </body>
 </html>

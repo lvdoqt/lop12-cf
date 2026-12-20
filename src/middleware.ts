@@ -207,6 +207,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     path === '/hoc-sinh' ||
     path.startsWith('/hoc-sinh/') ||
     path.startsWith('/profile') ||
+    path.startsWith('/so-tay-loi-sai') ||
     path.startsWith('/forum/dang-bai') ||       // diễn đàn: đọc public, đăng bài cần login
     path.startsWith('/forum/thong-bao') ||
     path.startsWith('/forum/da-luu');

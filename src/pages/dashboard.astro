@@ -5,6 +5,13 @@ import ChartComponent from '../components/ChartComponent.astro';
 import { getCollection } from 'astro:content';
 import { db } from '../services/db';
 import { getEffectiveExamScoring } from '../lib/exam';
+import {
+  STUDY_COMBOS,
+  STUDY_GOAL_COOKIE,
+  getStudyCombo,
+  parseStudyGoalCookie,
+  calculateStudyStreak,
+} from '../lib/study';
 
 export const prerender = false;
 
@@ -16,7 +23,17 @@ if (!user) {
 const isTeacher = user.role === 'teacher' || user.role === 'admin';
 
 // Fetch stats in parallel without full-table scans
-const [allLessons, examsCount, attempts, enrollments, subjects, studentAssignments, myCourses] = await Promise.all([
+const [
+  allLessons,
+  examsCount,
+  attempts,
+  enrollments,
+  subjects,
+  studentAssignments,
+  myCourses,
+  activityDates,
+  wrongAnswersPreview,
+] = await Promise.all([
   getCollection('lessons'),
   db.countExams(),
   db.getAttempts(user.id),
@@ -24,7 +41,15 @@ const [allLessons, examsCount, attempts, enrollments, subjects, studentAssignmen
   db.getSubjects(),
   !isTeacher ? db.getStudentAssignments(user.id) : Promise.resolve([]),
   isTeacher ? db.getCourses({ createdBy: user.id }) : Promise.resolve([]),
+  !isTeacher ? db.getUserActivityDates(user.id, 90) : Promise.resolve([]),
+  !isTeacher ? db.getStudentWrongAnswers(user.id, 60) : Promise.resolve([]),
 ]);
+
+const studyGoal = !isTeacher ? parseStudyGoalCookie(Astro.cookies.get(STUDY_GOAL_COOKIE)?.value) : null;
+const selectedCombo = getStudyCombo(studyGoal?.combo) || STUDY_COMBOS[0];
+const targetScore = studyGoal?.targetScore || selectedCombo.defaultTarget;
+const streak = !isTeacher ? calculateStudyStreak(activityDates) : null;
+const wrongCount = wrongAnswersPreview.length;
 
 const assignedExams = studentAssignments.filter(a => a.type === 'exam');
 const assignedCourses = studentAssignments.filter(a => a.type === 'course');
@@ -240,6 +265,141 @@ if (isTeacher) {
         color={isTeacher ? 'blue' : (passRate >= 80 ? 'emerald' : passRate >= 50 ? 'amber' : completedAttempts.length > 0 ? 'rose' : 'blue')}
       />
     </div>
+
+    <!-- Lộ trình & Thói quen học tập (Student only) -->
+    {!isTeacher && streak && (
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Streak + Sổ tay lỗi sai -->
+        <div class="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl p-6 shadow-sm flex flex-col justify-between gap-5">
+          <div class="flex items-start justify-between gap-4">
+            <div>
+              <p class="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">Chuỗi ngày học</p>
+              <div class="flex items-baseline gap-2 mt-1">
+                <span class="text-3xl font-black text-gray-900 dark:text-white">🔥 {streak.currentStreak}</span>
+                <span class="text-sm font-semibold text-gray-500 dark:text-slate-400">ngày liên tiếp</span>
+              </div>
+              <p class="text-xs text-gray-500 dark:text-slate-400 mt-1">
+                Kỷ lục: <strong class="text-gray-700 dark:text-slate-200">{streak.longestStreak} ngày</strong>
+                {' · '}
+                {streak.studiedToday ? 'Hôm nay bạn đã học rồi! ✅' : 'Làm 1 đề hoặc học 1 bài hôm nay để giữ chuỗi.'}
+              </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-7 gap-2">
+            {streak.last7Days.map(day => (
+              <div class="flex flex-col items-center gap-1.5">
+                <div
+                  class={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold border transition ${
+                    day.active
+                      ? 'bg-amber-500 border-amber-500 text-white shadow-sm shadow-amber-500/30'
+                      : day.isToday
+                        ? 'border-dashed border-blue-400 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-950/20'
+                        : 'border-gray-200 dark:border-slate-700 text-gray-400 dark:text-slate-500 bg-gray-50 dark:bg-slate-800/50'
+                  }`}
+                >
+                  {day.active ? '✓' : '·'}
+                </div>
+                <span class={`text-[10px] font-bold ${day.isToday ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 dark:text-slate-500'}`}>
+                  {day.label}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div class="pt-4 border-t border-gray-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center text-lg">📒</span>
+              <div>
+                <p class="text-sm font-bold text-gray-900 dark:text-white">Sổ tay lỗi sai</p>
+                <p class="text-xs text-gray-500 dark:text-slate-400">
+                  {wrongCount > 0 ? `Có ${wrongCount} câu sai cần ôn lại` : 'Chưa có câu sai nào được lưu'}
+                </p>
+              </div>
+            </div>
+            <a
+              href="/so-tay-loi-sai"
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition"
+            >
+              Ôn lại ngay →
+            </a>
+          </div>
+        </div>
+
+        <!-- Mục tiêu tổ hợp xét tuyển -->
+        <div class="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl p-6 shadow-sm flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <p class="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Tổ hợp xét tuyển mục tiêu</p>
+              <h2 class="text-lg font-extrabold text-gray-900 dark:text-white mt-0.5">{selectedCombo.label}</h2>
+              <p class="text-xs text-gray-500 dark:text-slate-400">{selectedCombo.description}</p>
+            </div>
+            <span class="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/50 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold shrink-0">
+              Mục tiêu: {targetScore}/{selectedCombo.maxTarget}
+            </span>
+          </div>
+
+          <form id="study-goal-form" class="grid grid-cols-1 sm:grid-cols-[1fr_110px_auto] gap-2.5 items-end">
+            <div>
+              <label for="goal-combo" class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Chọn tổ hợp</label>
+              <select
+                id="goal-combo"
+                class="w-full rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-gray-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/30"
+              >
+                {STUDY_COMBOS.map(c => (
+                  <option value={c.code} selected={c.code === selectedCombo.code} data-max={c.maxTarget} data-default={c.defaultTarget}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label for="goal-target" class="block text-[11px] font-bold text-gray-500 dark:text-slate-400 mb-1">Điểm mục tiêu</label>
+              <input
+                id="goal-target"
+                type="number"
+                step="0.5"
+                min="1"
+                max={selectedCombo.maxTarget}
+                value={targetScore}
+                class="w-full rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 px-3 py-2 text-xs font-bold text-gray-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
+            </div>
+            <button
+              type="submit"
+              id="goal-save-btn"
+              class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition"
+            >
+              Lưu
+            </button>
+          </form>
+          <p id="goal-status" class="hidden text-xs font-semibold text-emerald-600 dark:text-emerald-400"></p>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+            {selectedCombo.subjectSlugs.map(subSlug => {
+              const sub = subjects.find(s => s.slug === subSlug);
+              const stats = sub ? subjectScoreMap.get(sub.id) : undefined;
+              const pct = stats && stats.count > 0 ? Math.round(stats.totalPct / stats.count) : null;
+              return (
+                <div class="rounded-xl border border-gray-100 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40 p-3 flex flex-col justify-between gap-2">
+                  <div>
+                    <p class="text-xs font-bold text-gray-900 dark:text-white">{sub?.name || subSlug}</p>
+                    <p class="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mt-0.5">
+                      {pct !== null ? `Hiệu suất: ${pct}%` : 'Chưa luyện thi'}
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-2 text-[11px] font-bold">
+                    <a href={`/ly-thuyet/${subSlug}`} class="text-blue-600 dark:text-blue-400 hover:underline">Lý thuyết</a>
+                    <span class="text-gray-300 dark:text-slate-600">·</span>
+                    <a href="/de-thi" class="text-indigo-600 dark:text-indigo-400 hover:underline">Luyện đề</a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    )}
 
     <!-- Bài tập được giao (Student only) -->
     {!isTeacher && studentAssignments.length > 0 && (
@@ -642,3 +802,55 @@ if (isTeacher) {
     </div>
   </div>
 </Layout>
+
+<script is:inline>
+  (function () {
+    var form = document.getElementById('study-goal-form');
+    var comboEl = document.getElementById('goal-combo');
+    var targetEl = document.getElementById('goal-target');
+    var statusEl = document.getElementById('goal-status');
+    var saveBtn = document.getElementById('goal-save-btn');
+    if (!form || !comboEl || !targetEl || !statusEl || !saveBtn) return;
+
+    comboEl.addEventListener('change', function () {
+      var opt = comboEl.options[comboEl.selectedIndex];
+      var maxVal = Number(opt.getAttribute('data-max') || '30');
+      var defVal = Number(opt.getAttribute('data-default') || '24');
+      targetEl.max = String(maxVal);
+      if (Number(targetEl.value) > maxVal || Number(targetEl.value) <= 0) {
+        targetEl.value = String(defVal);
+      } else if (maxVal >= 100 && Number(targetEl.value) <= 30) {
+        targetEl.value = String(defVal);
+      } else if (maxVal <= 30 && Number(targetEl.value) > 30) {
+        targetEl.value = String(defVal);
+      }
+    });
+
+    form.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      statusEl.classList.add('hidden');
+      try {
+        var res = await fetch('/api/profile/study-goal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            combo: comboEl.value,
+            targetScore: Number(targetEl.value),
+          }),
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(data.error || 'Không thể lưu mục tiêu.');
+        statusEl.textContent = '✓ Đã lưu mục tiêu học tập! Đang cập nhật...';
+        statusEl.className = 'text-xs font-semibold text-emerald-600 dark:text-emerald-400';
+        statusEl.classList.remove('hidden');
+        setTimeout(function () { window.location.reload(); }, 450);
+      } catch (err) {
+        statusEl.textContent = err.message || 'Có lỗi xảy ra.';
+        statusEl.className = 'text-xs font-semibold text-rose-600 dark:text-rose-400';
+        statusEl.classList.remove('hidden');
+        saveBtn.disabled = false;
+      }
+    });
+  })();
+</script>

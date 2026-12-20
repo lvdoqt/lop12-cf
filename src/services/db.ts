@@ -1,5 +1,5 @@
 import { isMockModeForEnv, supabase, createAdminSupabase, createServerSupabase } from '../lib/supabase';
-import { calculateEffectiveQuestionCount } from '../lib/exam';
+import { calculateEffectiveQuestionCount, canStudentViewDetailedAnswers } from '../lib/exam';
 import { extractMentionedNames as extractMentionNames } from '../lib/forum-security';
 import { toPgVector } from '../lib/forum-embeddings';
 import type { Subject, Question, Answer, Exam, Attempt, User, Blog, Comment, Course, CourseLesson, CourseEnrollment, LessonProgress, Category, CourseLessonQuiz, VideoQuizResponse, CourseLessonReviewQuestion, CourseLessonReviewAttempt, CourseLessonReviewAnswer, CourseLearningStatistic, LearnerSkillMastery, UserCourseInsights, TeacherNotice, Class, ClassMember, ClassAssignment, ClassAssignmentView, PadletBoard, PadletNote, PadletComment, PadletColor, PadletTheme, PadletLayoutMode, PadletColumn, ForumCategory, ForumThread, ForumPost, ForumAuthor, ForumThreadQuery, ForumStats, ForumReaction, ForumReactionKind, ForumInteractionState, ForumNotification, ForumReport, ForumReportReason, ForumReportStatus, ForumUserStat, ForumAnalytics, ForumThreadPage } from '../types';
@@ -2342,6 +2342,180 @@ export const db = {
         tab_switches: typeof ans._tab_switches === 'number' ? ans._tab_switches : 0
       };
     });
+  },
+
+  async getStudentWrongAnswers(
+    userId: string,
+    limit = 120
+  ): Promise<Array<{
+    questionId: string;
+    content: string;
+    imageUrl: string | null;
+    questionType: string;
+    options: any;
+    explanation: string | null;
+    selectedLabel: string;
+    correctLabel: string;
+    wrongCount: number;
+    lastWrongAt: string;
+    examTitle: string;
+    examSlug: string;
+    attemptId: string;
+    subjectId: string;
+    subjectName: string;
+    subjectSlug: string;
+  }>> {
+    if (!userId || isInMockMode()) return [];
+    const client = adminClient();
+    if (!client) return [];
+
+    try {
+      const { data: attemptRows, error: attErr } = await client
+        .from('attempts')
+        .select('id, exam_id, finished_at, exam:exams(id, slug, title, subject_id, settings, exam_type, subject:subjects(id, name, slug))')
+        .eq('user_id', userId)
+        .not('finished_at', 'is', null)
+        .order('finished_at', { ascending: false })
+        .limit(100);
+
+      if (attErr || !attemptRows || attemptRows.length === 0) return [];
+
+      const allowedAttemptsMap = new Map<string, any>();
+      for (const att of attemptRows as any[]) {
+        const exam = att.exam;
+        if (!exam) continue;
+        // Security: never surface wrong answers for exams whose answers are currently hidden
+        if (!canStudentViewDetailedAnswers(exam.settings, false).allowed) continue;
+        allowedAttemptsMap.set(att.id, att);
+      }
+
+      const allowedAttemptIds = Array.from(allowedAttemptsMap.keys());
+      if (allowedAttemptIds.length === 0) return [];
+
+      const { data: wrongRows, error: wrongErr } = await client
+        .from('attempt_answers')
+        .select('attempt_id, question_id, question_type, selected_label, correct_label, created_at')
+        .in('attempt_id', allowedAttemptIds)
+        .eq('is_correct', false)
+        .neq('question_type', 'tl')
+        .order('created_at', { ascending: false })
+        .limit(Math.max(10, Math.min(300, limit)));
+
+      if (wrongErr || !wrongRows || wrongRows.length === 0) return [];
+
+      const grouped = new Map<string, { row: any; count: number; lastWrongAt: string }>();
+      for (const row of wrongRows as any[]) {
+        const existing = grouped.get(row.question_id);
+        if (existing) {
+          existing.count += 1;
+          if (new Date(row.created_at).getTime() > new Date(existing.lastWrongAt).getTime()) {
+            existing.row = row;
+            existing.lastWrongAt = row.created_at;
+          }
+        } else {
+          grouped.set(row.question_id, { row, count: 1, lastWrongAt: row.created_at });
+        }
+      }
+
+      const questionIds = Array.from(grouped.keys());
+      if (questionIds.length === 0) return [];
+
+      const { data: questionRows } = await client
+        .from('questions')
+        .select('id, content, image_url, options, metadata')
+        .in('id', questionIds);
+
+      const qMap = new Map<string, any>();
+      for (const q of (questionRows || []) as any[]) {
+        qMap.set(q.id, q);
+      }
+
+      return Array.from(grouped.values())
+        .map(({ row, count, lastWrongAt }) => {
+          const att = allowedAttemptsMap.get(row.attempt_id);
+          const exam = att?.exam;
+          const subject = exam?.subject;
+          const q = qMap.get(row.question_id);
+          const meta = (q?.metadata || {}) as Record<string, any>;
+          return {
+            questionId: String(row.question_id),
+            content: String(q?.content || 'Nội dung câu hỏi đã được cập nhật hoặc xóa.'),
+            imageUrl: q?.image_url || null,
+            questionType: String(row.question_type || meta.type || 'mcq'),
+            options: q?.options || null,
+            explanation: meta.explanation ? String(meta.explanation) : null,
+            selectedLabel: String(row.selected_label || 'Bỏ trống'),
+            correctLabel: String(row.correct_label || '—'),
+            wrongCount: count,
+            lastWrongAt: String(lastWrongAt),
+            examTitle: String(exam?.title || 'Đề thi'),
+            examSlug: String(exam?.slug || exam?.id || ''),
+            attemptId: String(row.attempt_id),
+            subjectId: String(subject?.id || exam?.subject_id || ''),
+            subjectName: String(subject?.name || 'Khác'),
+            subjectSlug: String(subject?.slug || ''),
+          };
+        })
+        .sort((a, b) => new Date(b.lastWrongAt).getTime() - new Date(a.lastWrongAt).getTime());
+    } catch (err) {
+      console.warn('[db.getStudentWrongAnswers] skipped:', err);
+      return [];
+    }
+  },
+
+  async getUserActivityDates(userId: string, days = 90): Promise<string[]> {
+    if (!userId) return [];
+    const sinceIso = new Date(Date.now() - Math.max(7, days) * 24 * 60 * 60 * 1000).toISOString();
+
+    if (isInMockMode()) {
+      return mockAttempts
+        .filter((a) => a.user_id === userId)
+        .flatMap((a) => [a.started_at, a.finished_at])
+        .filter((v): v is string => Boolean(v) && v! >= sinceIso);
+    }
+
+    const client = adminClient();
+    if (!client) return [];
+
+    try {
+      const [attRes, lpRes, revRes] = await Promise.all([
+        client
+          .from('attempts')
+          .select('started_at, finished_at')
+          .eq('user_id', userId)
+          .gte('started_at', sinceIso)
+          .limit(300),
+        client
+          .from('lesson_progress')
+          .select('last_accessed_at, completed_at')
+          .eq('user_id', userId)
+          .gte('updated_at', sinceIso)
+          .limit(300),
+        client
+          .from('course_lesson_review_attempts')
+          .select('submitted_at')
+          .eq('user_id', userId)
+          .gte('submitted_at', sinceIso)
+          .limit(300),
+      ]);
+
+      const dates: string[] = [];
+      for (const row of (attRes.data || []) as any[]) {
+        if (row.started_at) dates.push(row.started_at);
+        if (row.finished_at) dates.push(row.finished_at);
+      }
+      for (const row of (lpRes.data || []) as any[]) {
+        if (row.last_accessed_at) dates.push(row.last_accessed_at);
+        if (row.completed_at) dates.push(row.completed_at);
+      }
+      for (const row of (revRes.data || []) as any[]) {
+        if (row.submitted_at) dates.push(row.submitted_at);
+      }
+      return dates;
+    } catch (err) {
+      console.warn('[db.getUserActivityDates] skipped:', err);
+      return [];
+    }
   },
 
   async countStudentFinishedAttempts(

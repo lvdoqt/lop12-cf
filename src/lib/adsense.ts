@@ -9,6 +9,6 @@ export function allowAdsense(pathname: string): boolean {
   const path = base && (pathname === base || pathname.startsWith(`${base}/`))
     ? pathname.slice(base.length) || '/'
     : pathname;
-  return !/^\/(admin|giao-vien|api|dashboard|profile|ai-chat|login|register|forgot-password|reset-password|auth|thi-online)(\/|$)/.test(path)
+  return !/^\/(admin|giao-vien|api|dashboard|profile|so-tay-loi-sai|ai-chat|login|register|forgot-password|reset-password|auth|thi-online)(\/|$)/.test(path)
     && !/^\/exams\/[^/]+\/(take|result)(\/|$)/.test(path);
 }
