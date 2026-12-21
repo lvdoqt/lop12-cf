@@ -13,6 +13,12 @@ if (!slug || !lessonId) return Astro.redirect('/khoa-hoc');
 const course = await db.getCourseBySlug(slug);
 if (!course || !course.is_published) return Astro.redirect('/khoa-hoc');
 
+if (user) {
+  await db
+    .recordTargetAssignmentView(user.id, 'course', [course.id, course.slug])
+    .catch(() => {});
+}
+
 const lessons = await db.getCourseLessons(course.id);
 const publishedLessons = lessons.filter(l => l.is_published);
 const publishedLessonIds = publishedLessons.map(l => l.id);

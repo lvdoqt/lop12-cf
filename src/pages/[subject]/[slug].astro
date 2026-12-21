@@ -26,6 +26,13 @@ if (!lessonData) {
   return Astro.redirect('/ly-thuyet');
 }
 
+const user = Astro.locals.user;
+if (user) {
+  await db
+    .recordTargetAssignmentView(user.id, 'lesson', [entry.id, `${subjectParam}/${slug}`])
+    .catch(err => console.warn('[lesson] recordTargetAssignmentView error:', err));
+}
+
 const subjects = await db.getSubjects();
 const subject = subjects.find(s => s.slug === subjectParam);
 

@@ -370,6 +370,16 @@ computedTotalScore = Math.round(computedTotalScore * 100) / 100;
 const score = isPracticeResult
   ? computedTotalScore
   : (attempt.score !== null ? Number(attempt.score) : 0);
+
+let recordedPracticeAssignments = 0;
+if (isPracticeResult && user) {
+  try {
+    recordedPracticeAssignments = await db.recordExamAssignmentCompletion(user.id, exam.id, score, { examSlug: exam.slug });
+  } catch (err) {
+    console.error('[result/practice] recordExamAssignmentCompletion error:', err);
+  }
+}
+
 const formatPts = (val: number) => String(Math.round(val * 100) / 100);
 const rawScore = isPracticeResult ? score : Number(attempt.raw_score ?? score);
 const abilityScore = isPracticeResult
@@ -490,6 +500,11 @@ const certDisplayMax = isVsat ? 150 : maxScaleScore;
         {isPracticeResult && (
           <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-50 text-sky-700 dark:bg-sky-950/30 dark:text-sky-400 border border-sky-200/60 dark:border-sky-900/40">
             Chế độ luyện tập · Không lưu điểm
+          </span>
+        )}
+        {recordedPracticeAssignments > 0 && (
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-900/40">
+            ✓ Đã ghi nhận hoàn thành bài giáo viên giao
           </span>
         )}
         {attempt.student_name && (

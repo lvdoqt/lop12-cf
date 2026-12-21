@@ -364,6 +364,12 @@ export const POST: APIRoute = async ({ request, locals }) => {
     // Save per-question detailed student selections to Supabase attempt_answers
     await db.saveAttemptAnswers(attemptId, answerDetails);
 
+    // Ghi nhận hoàn thành đề thi giáo viên giao (nếu học sinh thuộc lớp được giao đề này)
+    if (attempt.user_id) {
+      await db.recordExamAssignmentCompletion(attempt.user_id, attempt.exam_id, score, { examSlug: exam.slug })
+        .catch(err => console.warn('[api/attempts] recordExamAssignmentCompletion error:', err));
+    }
+
     return new Response(JSON.stringify({
       success: true,
       score,

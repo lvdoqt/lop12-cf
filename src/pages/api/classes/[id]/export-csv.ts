@@ -1,12 +1,13 @@
 import type { APIRoute } from 'astro';
 import { db } from '../../../../services/db';
 import { requireClassOwner } from '../../../../lib/class-auth';
+import type { ClassAssignmentView } from '../../../../types';
 
 export const prerender = false;
 
 /**
  * GET /api/classes/[id]/export-csv
- * Exports student results (exam attempts + course progress) as CSV.
+ * Exports student results (exam attempts + practice completion + lesson views + course progress + materials) as CSV.
  */
 export const GET: APIRoute = async ({ params, locals }) => {
   const auth = await requireClassOwner(locals, params.id);
@@ -23,6 +24,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
   ]);
 
   const examAssignments = assignments.filter(a => a.type === 'exam');
+  const lessonAssignments = assignments.filter(a => a.type === 'lesson');
   const courseAssignments = assignments.filter(a => a.type === 'course');
   const materialAssignments = assignments.filter(a => a.type === 'material');
 
@@ -34,8 +36,8 @@ export const GET: APIRoute = async ({ params, locals }) => {
     Promise.all(courseAssignments.map(ca => db.getCourseLearningStatistics(ca.ref_id))),
   ]);
 
-  // Fetch assignment views (materials & youtube)
-  const viewMap = new Map<string, Map<string, { document_views: number; youtube_views: number; last_viewed_at: string }>>();
+  // Fetch assignment views (practice exams, lessons, courses, materials & youtube)
+  const viewMap = new Map<string, Map<string, ClassAssignmentView>>();
   for (const v of allViews) {
     if (!viewMap.has(v.user_id)) viewMap.set(v.user_id, new Map());
     viewMap.get(v.user_id)!.set(v.assignment_id, v);
@@ -45,12 +47,22 @@ export const GET: APIRoute = async ({ params, locals }) => {
   const rows: string[] = [];
 
   // Header
-  const examHeaders = examAssignments.map(a => `"${a.ref_title || a.ref_id} - Điểm","${a.ref_title || a.ref_id} - Ngày làm"`).join(',');
-  const courseHeaders = courseAssignments.map(a => `"${a.ref_title || a.ref_id} - Tiến độ"`).join(',');
-  const materialHeaders = materialAssignments.map(a => `"${a.ref_title || 'Tài liệu'} - Xem tài liệu","${a.ref_title || 'Tài liệu'} - Xem YouTube","${a.ref_title || 'Tài liệu'} - Lần xem cuối"`).join(',');
-  
+  const examHeaders = examAssignments
+    .map(a => `"${a.ref_title || a.ref_id} - Trạng thái","${a.ref_title || a.ref_id} - Điểm","${a.ref_title || a.ref_id} - Ngày làm"`)
+    .join(',');
+  const lessonHeaders = lessonAssignments
+    .map(a => `"${a.ref_title || a.ref_id} - Trạng thái","${a.ref_title || a.ref_id} - Lần vào cuối"`)
+    .join(',');
+  const courseHeaders = courseAssignments
+    .map(a => `"${a.ref_title || a.ref_id} - Tiến độ"`)
+    .join(',');
+  const materialHeaders = materialAssignments
+    .map(a => `"${a.ref_title || 'Tài liệu'} - Xem tài liệu","${a.ref_title || 'Tài liệu'} - Xem YouTube","${a.ref_title || 'Tài liệu'} - Lần xem cuối"`)
+    .join(',');
+
   const headerParts = ['STT', 'Họ và tên', 'Email'];
   if (examHeaders) headerParts.push(examHeaders);
+  if (lessonHeaders) headerParts.push(lessonHeaders);
   if (courseHeaders) headerParts.push(courseHeaders);
   if (materialHeaders) headerParts.push(materialHeaders);
   rows.push(headerParts.join(','));
@@ -76,18 +88,44 @@ export const GET: APIRoute = async ({ params, locals }) => {
       const attempt = targetedAttempts
         .filter(a => a.user_id === m.user_id && a.exam_id === ea.ref_id && a.finished_at)
         .sort((a, b) => new Date(b.finished_at!).getTime() - new Date(a.finished_at!).getTime())[0];
+      const v = viewMap.get(m.user_id)?.get(ea.id);
+      const practiceDone = Boolean(v && ((v.completed_count || 0) > 0 || (v.document_views || 0) > 0));
+
       if (attempt) {
         const score = attempt.score !== null ? attempt.score.toFixed(1) : '';
         const date = attempt.finished_at ? new Date(attempt.finished_at).toLocaleDateString('vi-VN') : '';
-        parts.push(`"${score}"`, `"${date}"`);
+        parts.push('"Đã làm"', `"${score}"`, `"${date}"`);
+      } else if (practiceDone && v) {
+        const bestScore = v.best_score != null ? Number(v.best_score) : (v.last_score != null ? Number(v.last_score) : null);
+        const score = bestScore !== null ? bestScore.toFixed(1) : '';
+        const dateVal = v.completed_at || v.last_viewed_at;
+        const date = dateVal ? new Date(dateVal).toLocaleDateString('vi-VN') : '';
+        parts.push('"Đã làm (Thực hành)"', `"${score}"`, `"${date}"`);
       } else {
-        parts.push('"Chưa làm"', '""');
+        parts.push('"Chưa làm"', '""', '""');
+      }
+    }
+
+    for (const la of lessonAssignments) {
+      const v = viewMap.get(m.user_id)?.get(la.id);
+      if (v && v.document_views > 0) {
+        const dateText = v.last_viewed_at ? new Date(v.last_viewed_at).toLocaleDateString('vi-VN') : '';
+        parts.push(`"Đã vào học (${v.document_views} lượt)"`, `"${dateText}"`);
+      } else {
+        parts.push('"Chưa vào học"', '""');
       }
     }
 
     for (const ca of courseAssignments) {
       const pct = enrollmentMap.get(m.user_id)?.get(ca.ref_id);
-      parts.push(`"${pct !== undefined ? pct + '%' : 'Chưa học'}"`);
+      const v = viewMap.get(m.user_id)?.get(ca.id);
+      if (pct !== undefined) {
+        parts.push(`"Đã vào học (${pct}%)"`);
+      } else if (v && v.document_views > 0) {
+        parts.push('"Đã vào học"');
+      } else {
+        parts.push('"Chưa vào học"');
+      }
     }
 
     for (const ma of materialAssignments) {

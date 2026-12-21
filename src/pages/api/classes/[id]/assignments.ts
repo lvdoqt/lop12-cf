@@ -20,10 +20,12 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
 
   try {
     const body = await request.json();
-    const { type, ref_id, ref_title, deadline, note, attachment_url, attachment_type, youtube_url } = body;
-    
-    if (!type) {
-      return new Response(JSON.stringify({ error: 'Loại bài tập (type) là bắt buộc.' }), { status: 400 });
+    const { type, ref_title, deadline, note, attachment_url, attachment_type, youtube_url } = body;
+    let ref_id: string = typeof body.ref_id === 'string' ? body.ref_id.trim() : '';
+
+    const allowedTypes = ['exam', 'course', 'material', 'lesson'];
+    if (!type || !allowedTypes.includes(type)) {
+      return new Response(JSON.stringify({ error: 'Loại bài tập (type) không hợp lệ.' }), { status: 400 });
     }
 
     if (type === 'material') {
@@ -32,6 +34,11 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
       }
       if (!attachment_url && !youtube_url) {
         return new Response(JSON.stringify({ error: 'Vui lòng cung cấp link tài liệu hoặc link YouTube.' }), { status: 400 });
+      }
+    } else if (type === 'lesson') {
+      ref_id = ref_id.replace(/^\/+/, '');
+      if (!ref_id || ref_id.includes('..')) {
+        return new Response(JSON.stringify({ error: 'Đường dẫn bài học không hợp lệ.' }), { status: 400 });
       }
     } else if (!ref_id) {
       return new Response(JSON.stringify({ error: 'type và ref_id là bắt buộc.' }), { status: 400 });
@@ -51,6 +58,14 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
     });
     return new Response(JSON.stringify(assignment), { status: 201, headers: { 'Content-Type': 'application/json' } });
   } catch (err: any) {
+    if (err?.code === '23514') {
+      return new Response(
+        JSON.stringify({
+          error: 'Cơ sở dữ liệu chưa hỗ trợ loại bài học này. Vui lòng chạy migration supabase/migrations/20261221000000_class_assignment_lessons_and_completion.sql.',
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     return new Response(JSON.stringify({ error: err.message }), { status: 500 });
   }
 };

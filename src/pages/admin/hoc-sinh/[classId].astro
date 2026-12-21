@@ -1,7 +1,9 @@
 ---
+import { getCollection } from 'astro:content';
 import Layout from '../../../layouts/Layout.astro';
 import { db } from '../../../services/db';
 import { withBase } from '../../../lib/base';
+import type { ClassAssignmentView } from '../../../types';
 
 export const prerender = false;
 
@@ -22,14 +24,64 @@ if (user.role === 'teacher' && cls.teacher_id !== user.id) {
 const isAdmin = user.role === 'admin';
 
 // Fetch data
-const [members, assignments, allStudents, allAssignmentViews, myCourses, myExams] = await Promise.all([
+const [members, assignments, allStudents, allAssignmentViews, allCoursesRaw, allExams, allLessons, subjects] = await Promise.all([
   db.getClassMembers(classId),
   db.getClassAssignments(classId),
   db.getUsersByRole('student'),
   db.getClassAssignmentViews(classId),
-  db.getCourses({ createdBy: user.id }),
-  db.getExams(undefined, user.id),
+  db.getCourses({}),
+  db.getExams(),
+  getCollection('lessons'),
+  db.getSubjects(),
 ]);
+
+// Courses available to assign: admin sees all; teacher sees own + published (own first)
+const assignableCourses = allCoursesRaw
+  .filter(c => isAdmin || c.created_by === user.id || c.is_published)
+  .sort((a, b) => {
+    const aMine = a.created_by === user.id ? 0 : 1;
+    const bMine = b.created_by === user.id ? 0 : 1;
+    if (aMine !== bMine) return aMine - bMine;
+    return a.title.localeCompare(b.title, 'vi');
+  });
+
+const myExams = allExams.filter(e => e.created_by === user.id);
+const otherExams = allExams.filter(e => e.created_by !== user.id);
+const examById = new Map(allExams.map(e => [e.id, e]));
+
+// Build lesson options sorted by subject then lesson_id
+const subjectNameBySlug = new Map(subjects.map(s => [s.slug, s.name]));
+const lessonOptions = [...allLessons]
+  .map(entry => {
+    const parts = entry.id.split('/');
+    const slug = parts.pop() || entry.id;
+    const subjectSlug = parts[0] || '';
+    const lessonObj = entry.data.lessons?.[0];
+    const order = Number(lessonObj?.lesson_id ?? 0);
+    const title = lessonObj?.name || slug;
+    return {
+      id: entry.id,
+      subjectSlug,
+      subjectName: subjectNameBySlug.get(subjectSlug) || entry.data.subject || subjectSlug,
+      title,
+      order,
+    };
+  })
+  .sort((a, b) => {
+    const subCmp = a.subjectName.localeCompare(b.subjectName, 'vi');
+    if (subCmp !== 0) return subCmp;
+    return a.order - b.order;
+  });
+
+const lessonSubjects = [...new Map(lessonOptions.map(l => [l.subjectSlug, l.subjectName])).entries()]
+  .sort((a, b) => a[1].localeCompare(b[1], 'vi'));
+
+const examOptions = allExams.map(e => ({
+  id: e.id,
+  title: e.title,
+  isGraded: Boolean(e.settings?.is_graded),
+  isMine: isAdmin || e.created_by === user.id,
+}));
 
 // Students (users not yet in class)
 const memberIds = new Set(members.map(m => m.user_id));
@@ -37,23 +89,38 @@ const availableStudents = allStudents.filter(u => !memberIds.has(u.id));
 
 // Separate assignments
 const examAssignments = assignments.filter(a => a.type === 'exam');
+const lessonAssignments = assignments.filter(a => a.type === 'lesson');
 const courseAssignments = assignments.filter(a => a.type === 'course');
 const materialAssignments = assignments.filter(a => a.type === 'material');
 
-// Assignment views map: userId -> assignmentId -> { document_views, youtube_views, last_viewed_at }
-const assignmentViewsMap = new Map<string, Map<string, { document_views: number; youtube_views: number; last_viewed_at: string }>>();
+// Assignment views map: userId -> assignmentId -> ClassAssignmentView
+const assignmentViewsMap = new Map<string, Map<string, ClassAssignmentView>>();
 for (const v of allAssignmentViews) {
   if (!assignmentViewsMap.has(v.user_id)) assignmentViewsMap.set(v.user_id, new Map());
   assignmentViewsMap.get(v.user_id)!.set(v.assignment_id, v);
 }
 
 // Compute stats per member x assignment
-type ExamResult = { score: number | null; finished_at: string | null; attemptId: string } | null;
-type MaterialViewResult = { document_views: number; youtube_views: number; last_viewed_at: string } | null;
+type GradedAttemptInfo = { score: number | null; finished_at: string | null; attemptId: string };
+type ExamResult = {
+  done: boolean;
+  isPracticeOnly: boolean;
+  score: number | null;
+  completedAt: string | null;
+  count: number;
+  attemptId: string | null;
+} | null;
+type MaterialViewResult = ClassAssignmentView | null;
+type CourseStatus = {
+  pct: number | null;
+  views: number;
+  lastViewedAt: string | null;
+} | null;
 type MemberStats = {
   member: typeof members[0];
-  examResults: Record<string, ExamResult>; // ref_id -> result
-  courseProgress: Record<string, number | null>; // ref_id -> pct
+  examResults: Record<string, ExamResult>; // assignment.id -> result
+  lessonViews: Record<string, MaterialViewResult>; // assignment.id -> view
+  courseStatus: Record<string, CourseStatus>; // assignment.id -> status
   materialViews: Record<string, MaterialViewResult>; // assignment.id -> view
 };
 
@@ -66,7 +133,7 @@ const [targetedAttempts, courseStatsList] = await Promise.all([
 ]);
 
 // Attempt map: userId -> examId -> best finished attempt
-const attemptMap = new Map<string, Map<string, ExamResult>>();
+const attemptMap = new Map<string, Map<string, GradedAttemptInfo>>();
 for (const att of targetedAttempts) {
   if (!att.finished_at) continue;
   if (!memberIds.has(att.user_id)) continue;
@@ -96,15 +163,61 @@ courseAssignments.forEach((ca, idx) => {
 const memberStats: MemberStats[] = members.map(member => ({
   member,
   examResults: Object.fromEntries(
-    examAssignments.map(a => [a.ref_id, attemptMap.get(member.user_id)?.get(a.ref_id) ?? null])
+    examAssignments.map(a => {
+      const graded = attemptMap.get(member.user_id)?.get(a.ref_id) ?? null;
+      const v = assignmentViewsMap.get(member.user_id)?.get(a.id) ?? null;
+      const practiceDone = Boolean(v && ((v.completed_count || 0) > 0 || (v.document_views || 0) > 0));
+      if (!graded && !practiceDone) return [a.id, null];
+      const count = Math.max(v?.completed_count || 0, v?.document_views || 0, graded ? 1 : 0);
+      const score = graded
+        ? graded.score
+        : (v?.best_score != null ? Number(v.best_score) : (v?.last_score != null ? Number(v.last_score) : null));
+      const completedAt = graded?.finished_at || v?.completed_at || v?.last_viewed_at || null;
+      return [a.id, {
+        done: true,
+        isPracticeOnly: !graded,
+        score,
+        completedAt,
+        count,
+        attemptId: graded?.attemptId ?? null,
+      }];
+    })
   ),
-  courseProgress: Object.fromEntries(
-    courseAssignments.map(a => [a.ref_id, courseProgressMap.get(member.user_id)?.get(a.ref_id) ?? null])
+  lessonViews: Object.fromEntries(
+    lessonAssignments.map(a => [a.id, assignmentViewsMap.get(member.user_id)?.get(a.id) ?? null])
+  ),
+  courseStatus: Object.fromEntries(
+    courseAssignments.map(a => {
+      const pct = courseProgressMap.get(member.user_id)?.get(a.ref_id) ?? null;
+      const v = assignmentViewsMap.get(member.user_id)?.get(a.id) ?? null;
+      if (pct === null && !(v && v.document_views > 0)) return [a.id, null];
+      return [a.id, {
+        pct,
+        views: v?.document_views || 0,
+        lastViewedAt: v?.last_viewed_at || null,
+      }];
+    })
   ),
   materialViews: Object.fromEntries(
     materialAssignments.map(a => [a.id, assignmentViewsMap.get(member.user_id)?.get(a.id) ?? null])
   ),
 }));
+
+// Summary completion count per assignment id for the Assignments tab
+const doneCountByAssignId = new Map<string, number>();
+for (const a of assignments) {
+  let cnt = 0;
+  for (const ms of memberStats) {
+    if (a.type === 'exam' && ms.examResults[a.id]?.done) cnt++;
+    else if (a.type === 'lesson' && (ms.lessonViews[a.id]?.document_views || 0) > 0) cnt++;
+    else if (a.type === 'course' && ms.courseStatus[a.id] !== null) cnt++;
+    else if (a.type === 'material') {
+      const mv = ms.materialViews[a.id];
+      if (mv && (mv.document_views > 0 || mv.youtube_views > 0)) cnt++;
+    }
+  }
+  doneCountByAssignId.set(a.id, cnt);
+}
 
 // Tab from query
 const tab = Astro.url.searchParams.get('tab') || 'members';
@@ -289,76 +402,121 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         </div>
       ) : (
         <div class="space-y-3">
-          {assignments.map(a => (
-            <div class="flex items-center gap-4 p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl shadow-sm hover:shadow-md transition group">
-              <div class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${a.type === 'exam' ? 'bg-rose-100 dark:bg-rose-950/40 text-rose-600' : a.type === 'material' ? 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-600' : 'bg-indigo-100 dark:bg-indigo-950/40 text-indigo-600'}`}>
-                {a.type === 'exam' ? (
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-                  </svg>
-                ) : a.type === 'material' ? (
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                  </svg>
-                ) : (
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-                  </svg>
-                )}
-              </div>
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <p class="font-semibold text-gray-800 dark:text-slate-200 text-sm truncate">{a.ref_title || a.ref_id}</p>
-                  {a.type === 'material' && (
-                    <a
-                      href={`/bai-tap/${a.id}`}
-                      target="_blank"
-                      class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 transition inline-flex items-center gap-1"
-                    >
-                      👁️ Khung xem
-                    </a>
+          {assignments.map(a => {
+            const doneCnt = doneCountByAssignId.get(a.id) || 0;
+            const examMeta = a.type === 'exam' ? examById.get(a.ref_id) : null;
+            const isGradedExam = Boolean(examMeta?.settings?.is_graded);
+            const iconBoxClass =
+              a.type === 'exam'
+                ? 'bg-rose-100 dark:bg-rose-950/40 text-rose-600'
+                : a.type === 'lesson'
+                  ? 'bg-sky-100 dark:bg-sky-950/40 text-sky-600'
+                  : a.type === 'material'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-600'
+                    : 'bg-indigo-100 dark:bg-indigo-950/40 text-indigo-600';
+            const statusLabel =
+              a.type === 'exam'
+                ? `${doneCnt}/${members.length} đã làm`
+                : a.type === 'material'
+                  ? `${doneCnt}/${members.length} đã xem`
+                  : `${doneCnt}/${members.length} đã vào học`;
+            return (
+              <div class="flex items-center gap-4 p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl shadow-sm hover:shadow-md transition group">
+                <div class={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${iconBoxClass}`}>
+                  {a.type === 'exam' ? (
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                    </svg>
+                  ) : a.type === 'material' ? (
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                  ) : (
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                    </svg>
                   )}
                 </div>
-                <div class="flex items-center gap-2 text-xs text-gray-400 dark:text-slate-500 mt-0.5 flex-wrap">
-                  <span class="font-medium text-gray-600 dark:text-slate-400">
-                    {a.type === 'exam' ? '📝 Đề thi' : a.type === 'material' ? '📄 Tài liệu & Video' : '📘 Khóa học'}
-                  </span>
-                  {a.attachment_url && (
-                    <span class="px-1.5 py-0.2 rounded bg-gray-100 dark:bg-slate-800 text-[10px] uppercase font-bold text-gray-500">
-                      {a.attachment_type || 'Tài liệu'}
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <p class="font-semibold text-gray-800 dark:text-slate-200 text-sm truncate">{a.ref_title || a.ref_id}</p>
+                    {a.type === 'exam' && examMeta && (
+                      <span class={`px-2 py-0.5 rounded-md text-[10px] font-bold ${isGradedExam ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'}`}>
+                        {isGradedExam ? 'Chấm điểm' : 'Thực hành'}
+                      </span>
+                    )}
+                    {a.type === 'material' && (
+                      <a
+                        href={`/bai-tap/${a.id}`}
+                        target="_blank"
+                        class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 transition inline-flex items-center gap-1"
+                      >
+                        👁️ Khung xem
+                      </a>
+                    )}
+                    {a.type === 'lesson' && (
+                      <a
+                        href={`/${a.ref_id}`}
+                        target="_blank"
+                        class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400 hover:bg-sky-100 transition inline-flex items-center gap-1"
+                      >
+                        👁️ Xem bài học
+                      </a>
+                    )}
+                    {a.type === 'course' && (
+                      <a
+                        href={`/khoa-hoc/${a.ref_id}`}
+                        target="_blank"
+                        class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 transition inline-flex items-center gap-1"
+                      >
+                        👁️ Xem khóa học
+                      </a>
+                    )}
+                    <span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-slate-300">
+                      {statusLabel}
                     </span>
-                  )}
-                  {a.youtube_url && (
-                    <span class="px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/30 text-[10px] font-bold text-rose-500">
-                      YouTube
+                  </div>
+                  <div class="flex items-center gap-2 text-xs text-gray-400 dark:text-slate-500 mt-0.5 flex-wrap">
+                    <span class="font-medium text-gray-600 dark:text-slate-400">
+                      {a.type === 'exam' ? '📝 Đề thi' : a.type === 'lesson' ? '📖 Bài học' : a.type === 'material' ? '📄 Tài liệu & Video' : '📘 Khóa học'}
                     </span>
-                  )}
-                  {a.deadline && <span>· Hạn: {new Date(a.deadline).toLocaleDateString('vi-VN')}</span>}
-                  {a.note && <span class="truncate max-w-xs">· {a.note}</span>}
+                    {a.attachment_url && (
+                      <span class="px-1.5 py-0.2 rounded bg-gray-100 dark:bg-slate-800 text-[10px] uppercase font-bold text-gray-500">
+                        {a.attachment_type || 'Tài liệu'}
+                      </span>
+                    )}
+                    {a.youtube_url && (
+                      <span class="px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/30 text-[10px] font-bold text-rose-500">
+                        YouTube
+                      </span>
+                    )}
+                    {a.deadline && <span>· Hạn: {new Date(a.deadline).toLocaleDateString('vi-VN')}</span>}
+                    {a.note && <span class="truncate max-w-xs">· {a.note}</span>}
+                  </div>
                 </div>
+                <span class="text-xs text-gray-400 dark:text-slate-500 hidden sm:block shrink-0">{new Date(a.assigned_at).toLocaleDateString('vi-VN')}</span>
+                <button
+                  class="delete-assign-btn opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-gray-300 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition"
+                  data-id={a.id}
+                  data-title={a.ref_title}
+                  title="Xóa bài giao"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                  </svg>
+                </button>
               </div>
-              <span class="text-xs text-gray-400 dark:text-slate-500 hidden sm:block shrink-0">{new Date(a.assigned_at).toLocaleDateString('vi-VN')}</span>
-              <button
-                class="delete-assign-btn opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-gray-300 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition"
-                data-id={a.id}
-                data-title={a.ref_title}
-                title="Xóa bài giao"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                </svg>
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
 
     <!-- ═══════════ TAB: RESULTS ═══════════ -->
     <div id="tab-results" class={tab !== 'results' ? 'hidden' : ''}>
-      {memberStats.length === 0 || (examAssignments.length === 0 && courseAssignments.length === 0 && materialAssignments.length === 0) ? (
+      {memberStats.length === 0 || (examAssignments.length === 0 && lessonAssignments.length === 0 && courseAssignments.length === 0 && materialAssignments.length === 0) ? (
         <div class="flex flex-col items-center justify-center py-16 bg-white dark:bg-slate-900 border border-dashed border-gray-250 dark:border-slate-700 rounded-2xl text-center">
-          <p class="text-gray-400 dark:text-slate-500 text-sm">Chưa có dữ liệu kết quả. Hãy giao bài và đợi học sinh làm bài hoặc xem tài liệu.</p>
+          <p class="text-gray-400 dark:text-slate-500 text-sm">Chưa có dữ liệu kết quả. Hãy giao bài và đợi học sinh làm bài hoặc vào học.</p>
         </div>
       ) : (
         <div class="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden">
@@ -367,9 +525,22 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
               <thead class="bg-gray-50/70 dark:bg-slate-800/40">
                 <tr class="text-left text-xs font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider">
                   <th class="px-4 py-3 sticky left-0 bg-gray-50/70 dark:bg-slate-800/40 z-10">Học sinh</th>
-                  {examAssignments.map(a => (
-                    <th class="px-4 py-3 whitespace-nowrap text-rose-500/80 dark:text-rose-400/80">
-                      📝 {a.ref_title?.slice(0, 20) || 'Đề thi'}
+                  {examAssignments.map(a => {
+                    const exMeta = examById.get(a.ref_id);
+                    return (
+                      <th class="px-4 py-3 whitespace-nowrap text-rose-500/80 dark:text-rose-400/80">
+                        <div>📝 {a.ref_title?.slice(0, 22) || 'Đề thi'}</div>
+                        {exMeta && (
+                          <span class={`inline-block mt-0.5 text-[9px] font-bold normal-case px-1.5 py-0.5 rounded ${exMeta.settings?.is_graded ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'}`}>
+                            {exMeta.settings?.is_graded ? 'Chấm điểm' : 'Thực hành'}
+                          </span>
+                        )}
+                      </th>
+                    );
+                  })}
+                  {lessonAssignments.map(a => (
+                    <th class="px-4 py-3 whitespace-nowrap text-sky-600/90 dark:text-sky-400/90">
+                      📖 {a.ref_title?.slice(0, 22) || 'Bài học'}
                     </th>
                   ))}
                   {courseAssignments.map(a => (
@@ -385,7 +556,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 dark:divide-slate-800/60">
-                {memberStats.map(({ member, examResults, courseProgress, materialViews }) => (
+                {memberStats.map(({ member, examResults, lessonViews, courseStatus, materialViews }) => (
                   <tr class="hover:bg-gray-50/50 dark:hover:bg-slate-800/30 transition">
                     <td class="px-4 py-3 sticky left-0 bg-white dark:bg-slate-900">
                       <div class="flex items-center gap-2.5">
@@ -399,15 +570,36 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
                       </div>
                     </td>
                     {examAssignments.map(a => {
-                      const res = examResults[a.ref_id];
+                      const res = examResults[a.id];
                       return (
-                        <td class="px-4 py-3">
-                          {res ? (
-                            <div class="flex flex-col">
-                              <span class={`font-bold text-base ${(res.score ?? 0) >= 5 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'}`}>
-                                {res.score !== null ? res.score.toFixed(1) : '—'}
-                              </span>
-                              <span class="text-[10px] text-gray-400">{res.finished_at ? new Date(res.finished_at).toLocaleDateString('vi-VN') : ''}</span>
+                        <td class="px-4 py-3 align-top">
+                          {res?.done ? (
+                            <div class="flex flex-col gap-1">
+                              <div class="flex items-center gap-1 flex-wrap">
+                                <span class="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                                  ✓ Đã làm
+                                </span>
+                                {res.isPracticeOnly && (
+                                  <span class="inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300">
+                                    Thực hành
+                                  </span>
+                                )}
+                              </div>
+                              <div class="flex items-center gap-1.5 text-xs">
+                                {res.score !== null && (
+                                  <span class={`font-bold ${(res.score ?? 0) >= 5 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'}`}>
+                                    {res.score.toFixed(1)}đ
+                                  </span>
+                                )}
+                                {res.count > 1 && (
+                                  <span class="text-[10px] text-gray-400 dark:text-slate-500">· {res.count} lần</span>
+                                )}
+                              </div>
+                              {res.completedAt && (
+                                <span class="text-[10px] text-gray-400 dark:text-slate-500">
+                                  {new Date(res.completedAt).toLocaleDateString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}
+                                </span>
+                              )}
                             </div>
                           ) : (
                             <span class="text-xs text-gray-300 dark:text-slate-600 italic">Chưa làm</span>
@@ -415,19 +607,49 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
                         </td>
                       );
                     })}
-                    {courseAssignments.map(a => {
-                      const pct = courseProgress[a.ref_id];
+                    {lessonAssignments.map(a => {
+                      const v = lessonViews[a.id];
                       return (
-                        <td class="px-4 py-3">
-                          {pct !== null && pct !== undefined ? (
-                            <div class="flex items-center gap-2">
-                              <div class="flex-1 bg-gray-100 dark:bg-slate-700 rounded-full h-1.5 min-w-[60px]">
-                                <div class="h-1.5 rounded-full bg-indigo-500 transition-all" style={`width: ${pct}%`}></div>
-                              </div>
-                              <span class="text-xs font-semibold text-gray-600 dark:text-slate-400 w-8">{pct}%</span>
+                        <td class="px-4 py-3 align-top">
+                          {v && v.document_views > 0 ? (
+                            <div class="flex flex-col gap-1">
+                              <span class="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md w-fit bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300">
+                                ✓ Đã vào học
+                              </span>
+                              <span class="text-[10px] text-gray-400 dark:text-slate-500">
+                                {v.document_views} lượt{v.last_viewed_at ? ` · ${new Date(v.last_viewed_at).toLocaleDateString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}` : ''}
+                              </span>
                             </div>
                           ) : (
-                            <span class="text-xs text-gray-300 dark:text-slate-600 italic">Chưa học</span>
+                            <span class="text-xs text-gray-300 dark:text-slate-600 italic">Chưa vào học</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    {courseAssignments.map(a => {
+                      const cs = courseStatus[a.id];
+                      return (
+                        <td class="px-4 py-3 align-top">
+                          {cs ? (
+                            <div class="flex flex-col gap-1">
+                              <span class={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md w-fit ${cs.pct === 100 ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300' : 'bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'}`}>
+                                {cs.pct === 100 ? '✓ Hoàn thành' : '✓ Đã vào học'}
+                              </span>
+                              {cs.pct !== null ? (
+                                <div class="flex items-center gap-2">
+                                  <div class="flex-1 bg-gray-100 dark:bg-slate-700 rounded-full h-1.5 min-w-[60px]">
+                                    <div class="h-1.5 rounded-full bg-indigo-500 transition-all" style={`width: ${cs.pct}%`}></div>
+                                  </div>
+                                  <span class="text-xs font-semibold text-gray-600 dark:text-slate-400 w-8">{cs.pct}%</span>
+                                </div>
+                              ) : (
+                                <span class="text-[10px] text-gray-400 dark:text-slate-500">
+                                  {cs.views} lượt{cs.lastViewedAt ? ` · ${new Date(cs.lastViewedAt).toLocaleDateString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}` : ''}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span class="text-xs text-gray-300 dark:text-slate-600 italic">Chưa vào học</span>
                           )}
                         </td>
                       );
@@ -435,12 +657,15 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
                     {materialAssignments.map(a => {
                       const v = materialViews[a.id];
                       return (
-                        <td class="px-4 py-3">
+                        <td class="px-4 py-3 align-top">
                           {v && (v.document_views > 0 || v.youtube_views > 0) ? (
                             <div class="flex flex-col gap-1">
+                              <span class="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md w-fit bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                                ✓ Đã vào học
+                              </span>
                               <div class="flex items-center gap-1.5 flex-wrap">
                                 {a.attachment_url && (
-                                  <span class={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${v.document_views > 0 ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-slate-800 text-gray-400'}`}>
+                                  <span class={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${v.document_views > 0 ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-slate-800 text-gray-400'}`}>
                                     📄 {v.document_views > 0 ? `${v.document_views} lượt` : 'Chưa xem'}
                                   </span>
                                 )}
@@ -583,36 +808,93 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         <!-- Type -->
         <div>
           <label class="block text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-2">Loại bài</label>
-          <div class="grid grid-cols-3 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <label class="cursor-pointer">
               <input type="radio" name="assign-type" value="exam" class="sr-only peer" checked />
-              <span class="flex items-center justify-center gap-1.5 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-rose-500 peer-checked:bg-rose-50 dark:peer-checked:bg-rose-950/20 peer-checked:text-rose-600 dark:peer-checked:text-rose-400 font-semibold text-xs sm:text-sm text-gray-500 transition">
+              <span class="flex items-center justify-center gap-1 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-rose-500 peer-checked:bg-rose-50 dark:peer-checked:bg-rose-950/20 peer-checked:text-rose-600 dark:peer-checked:text-rose-400 font-semibold text-xs text-gray-500 transition">
                 📝 Đề thi
               </span>
             </label>
             <label class="cursor-pointer">
+              <input type="radio" name="assign-type" value="lesson" class="sr-only peer" />
+              <span class="flex items-center justify-center gap-1 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-sky-500 peer-checked:bg-sky-50 dark:peer-checked:bg-sky-950/20 peer-checked:text-sky-600 dark:peer-checked:text-sky-400 font-semibold text-xs text-gray-500 transition">
+                📖 Bài học
+              </span>
+            </label>
+            <label class="cursor-pointer">
               <input type="radio" name="assign-type" value="course" class="sr-only peer" />
-              <span class="flex items-center justify-center gap-1.5 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-indigo-500 peer-checked:bg-indigo-50 dark:peer-checked:bg-indigo-950/20 peer-checked:text-indigo-600 dark:peer-checked:text-indigo-400 font-semibold text-xs sm:text-sm text-gray-500 transition">
+              <span class="flex items-center justify-center gap-1 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-indigo-500 peer-checked:bg-indigo-50 dark:peer-checked:bg-indigo-950/20 peer-checked:text-indigo-600 dark:peer-checked:text-indigo-400 font-semibold text-xs text-gray-500 transition">
                 📘 Khóa học
               </span>
             </label>
             <label class="cursor-pointer">
               <input type="radio" name="assign-type" value="material" class="sr-only peer" />
-              <span class="flex items-center justify-center gap-1.5 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-emerald-500 peer-checked:bg-emerald-50 dark:peer-checked:bg-emerald-950/20 peer-checked:text-emerald-600 dark:peer-checked:text-emerald-400 font-semibold text-xs sm:text-sm text-gray-500 transition">
-                📄 Tài liệu & Video
+              <span class="flex items-center justify-center gap-1 py-2.5 rounded-xl border-2 border-gray-200 dark:border-slate-700 peer-checked:border-emerald-500 peer-checked:bg-emerald-50 dark:peer-checked:bg-emerald-950/20 peer-checked:text-emerald-600 dark:peer-checked:text-emerald-400 font-semibold text-xs text-gray-500 transition">
+                📄 Tài liệu
               </span>
             </label>
           </div>
         </div>
 
         <!-- Exam selector -->
-        <div id="assign-exam-section">
-          <label for="assign-exam" class="block text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Chọn đề thi</label>
+        <div id="assign-exam-section" class="space-y-2">
+          <label for="assign-exam" class="block text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider">Chọn đề thi</label>
+          <input id="assign-exam-search" type="text" placeholder="Tìm nhanh tên đề thi..." class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500 transition" />
           <select id="assign-exam" name="assign-exam" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 transition">
             <option value="">— Chọn đề thi —</option>
-            {myExams.map(e => <option value={e.id} data-title={e.title}>{e.title}</option>)}
+            {isAdmin ? (
+              allExams.map(e => (
+                <option value={e.id} data-title={e.title}>
+                  [{e.settings?.is_graded ? 'Chấm điểm' : 'Thực hành'}] {e.title}
+                </option>
+              ))
+            ) : (
+              <>
+                {myExams.length > 0 && (
+                  <optgroup label="Đề thi của tôi">
+                    {myExams.map(e => (
+                      <option value={e.id} data-title={e.title}>
+                        [{e.settings?.is_graded ? 'Chấm điểm' : 'Thực hành'}] {e.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {otherExams.length > 0 && (
+                  <optgroup label="Đề thi khác trên hệ thống">
+                    {otherExams.map(e => (
+                      <option value={e.id} data-title={e.title}>
+                        [{e.settings?.is_graded ? 'Chấm điểm' : 'Thực hành'}] {e.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </>
+            )}
           </select>
-          {myExams.length === 0 && <p class="text-xs text-amber-500 mt-1">Bạn chưa có đề thi nào. Tạo đề thi trước tại <a href="/admin/exams" class="underline">Quản lý Đề thi</a>.</p>}
+          {allExams.length === 0 && <p class="text-xs text-amber-500 mt-1">Chưa có đề thi nào. Tạo đề thi trước tại <a href="/admin/exams" class="underline">Quản lý Đề thi</a>.</p>}
+        </div>
+
+        <!-- Lesson selector -->
+        <div id="assign-lesson-section" class="hidden space-y-2">
+          <label class="block text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider">Chọn bài học lý thuyết</label>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select id="assign-lesson-subject" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 transition">
+              <option value="">Tất cả môn học</option>
+              {lessonSubjects.map(([sSlug, sName]) => (
+                <option value={sSlug}>{sName}</option>
+              ))}
+            </select>
+            <input id="assign-lesson-search" type="text" placeholder="Tìm tên bài học..." class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 transition" />
+          </div>
+          <select id="assign-lesson" name="assign-lesson" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 transition">
+            <option value="">— Chọn bài học —</option>
+            {lessonOptions.map(l => (
+              <option value={l.id} data-title={`${l.subjectName}: ${l.title}`}>
+                [{l.subjectName}] {l.title}
+              </option>
+            ))}
+          </select>
+          {lessonOptions.length === 0 && <p class="text-xs text-amber-500 mt-1">Không tìm thấy bài học lý thuyết nào.</p>}
         </div>
 
         <!-- Course selector -->
@@ -620,9 +902,9 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
           <label for="assign-course" class="block text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Chọn khóa học</label>
           <select id="assign-course" name="assign-course" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 transition">
             <option value="">— Chọn khóa học —</option>
-            {myCourses.map(c => <option value={c.id} data-title={c.title}>{c.title}</option>)}
+            {assignableCourses.map(c => <option value={c.id} data-title={c.title}>{c.title}</option>)}
           </select>
-          {myCourses.length === 0 && <p class="text-xs text-amber-500 mt-1">Bạn chưa có khóa học nào. Tạo khóa học trước tại <a href="/admin/courses" class="underline">Quản lý Khóa học</a>.</p>}
+          {assignableCourses.length === 0 && <p class="text-xs text-amber-500 mt-1">Bạn chưa có khóa học nào. Tạo khóa học trước tại <a href="/admin/courses" class="underline">Quản lý Khóa học</a>.</p>}
         </div>
 
         <!-- Material selector / inputs -->
@@ -701,7 +983,7 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
     .animate-modal-in { animation: modal-in 0.2s ease-out both; }
   </style>
 
-  <script define:vars={{ classId }}>
+  <script define:vars={{ classId, lessonOptions, examOptions, isAdmin }}>
     // ── Tabs ──────────────────────────────────────────────────────────────────
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -902,15 +1184,91 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
     document.getElementById('btn-cancel-assign')?.addEventListener('click', () => closeModal('modal-assign'));
     document.getElementById('modal-assign-backdrop')?.addEventListener('click', () => closeModal('modal-assign'));
 
-    // Toggle exam/course/material section
+    // Toggle exam/lesson/course/material section
     document.querySelectorAll('input[name="assign-type"]').forEach(radio => {
       radio.addEventListener('change', () => {
         const type = radio.value;
         document.getElementById('assign-exam-section').classList.toggle('hidden', type !== 'exam');
+        document.getElementById('assign-lesson-section').classList.toggle('hidden', type !== 'lesson');
         document.getElementById('assign-course-section').classList.toggle('hidden', type !== 'course');
         document.getElementById('assign-material-section').classList.toggle('hidden', type !== 'material');
       });
     });
+
+    // Dynamic filter for exam select (preserves full examOptions list)
+    const examSelectEl = document.getElementById('assign-exam');
+    const examSearchEl = document.getElementById('assign-exam-search');
+    function renderExamOptions() {
+      if (!examSelectEl) return;
+      const q = (examSearchEl?.value || '').trim().toLowerCase();
+      const prevValue = examSelectEl.value;
+      const filtered = examOptions.filter(e => !q || e.title.toLowerCase().includes(q));
+      examSelectEl.innerHTML = '';
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = filtered.length ? '— Chọn đề thi —' : '— Không tìm thấy đề thi phù hợp —';
+      examSelectEl.appendChild(placeholder);
+
+      const appendOpt = (parent, e) => {
+        const opt = document.createElement('option');
+        opt.value = e.id;
+        opt.dataset.title = e.title;
+        opt.textContent = `[${e.isGraded ? 'Chấm điểm' : 'Thực hành'}] ${e.title}`;
+        if (e.id === prevValue) opt.selected = true;
+        parent.appendChild(opt);
+      };
+
+      if (isAdmin) {
+        filtered.forEach(e => appendOpt(examSelectEl, e));
+      } else {
+        const mine = filtered.filter(e => e.isMine);
+        const others = filtered.filter(e => !e.isMine);
+        if (mine.length) {
+          const og = document.createElement('optgroup');
+          og.label = 'Đề thi của tôi';
+          mine.forEach(e => appendOpt(og, e));
+          examSelectEl.appendChild(og);
+        }
+        if (others.length) {
+          const og = document.createElement('optgroup');
+          og.label = 'Đề thi khác trên hệ thống';
+          others.forEach(e => appendOpt(og, e));
+          examSelectEl.appendChild(og);
+        }
+      }
+    }
+    examSearchEl?.addEventListener('input', renderExamOptions);
+
+    // Dynamic filter for lesson select (preserves full lessonOptions list)
+    const lessonSelectEl = document.getElementById('assign-lesson');
+    const lessonSubjectEl = document.getElementById('assign-lesson-subject');
+    const lessonSearchEl = document.getElementById('assign-lesson-search');
+    function renderLessonOptions() {
+      if (!lessonSelectEl) return;
+      const sub = lessonSubjectEl?.value || '';
+      const q = (lessonSearchEl?.value || '').trim().toLowerCase();
+      const prevValue = lessonSelectEl.value;
+      const filtered = lessonOptions.filter(l => {
+        if (sub && l.subjectSlug !== sub) return false;
+        if (q && !(`${l.subjectName} ${l.title}`).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      lessonSelectEl.innerHTML = '';
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = filtered.length ? '— Chọn bài học —' : '— Không tìm thấy bài học phù hợp —';
+      lessonSelectEl.appendChild(placeholder);
+      filtered.forEach(l => {
+        const opt = document.createElement('option');
+        opt.value = l.id;
+        opt.dataset.title = `${l.subjectName}: ${l.title}`;
+        opt.textContent = `[${l.subjectName}] ${l.title}`;
+        if (l.id === prevValue) opt.selected = true;
+        lessonSelectEl.appendChild(opt);
+      });
+    }
+    lessonSubjectEl?.addEventListener('change', renderLessonOptions);
+    lessonSearchEl?.addEventListener('input', renderLessonOptions);
 
     // Submit assign form
     document.getElementById('form-assign')?.addEventListener('submit', async e => {
@@ -932,6 +1290,17 @@ const tab = Astro.url.searchParams.get('tab') || 'members';
         ref_title = sel.options[sel.selectedIndex]?.dataset.title || '';
         if (!ref_id) {
           errEl.textContent = 'Vui lòng chọn đề thi.';
+          errEl.classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = 'Giao bài →';
+          return;
+        }
+      } else if (type === 'lesson') {
+        const sel = document.getElementById('assign-lesson');
+        ref_id = sel.value;
+        ref_title = sel.options[sel.selectedIndex]?.dataset.title || '';
+        if (!ref_id) {
+          errEl.textContent = 'Vui lòng chọn bài học.';
           errEl.classList.remove('hidden');
           btn.disabled = false;
           btn.textContent = 'Giao bài →';

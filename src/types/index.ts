@@ -451,7 +451,7 @@ export interface ClassMember {
 export interface ClassAssignment {
   id: string;
   class_id: string;
-  type: 'course' | 'exam' | 'material';
+  type: 'course' | 'exam' | 'material' | 'lesson';
   ref_id: string;
   ref_title: string;
   assigned_by: string | null;
@@ -472,6 +472,10 @@ export interface ClassAssignmentView {
   user_id: string;
   document_views: number;
   youtube_views: number;
+  completed_count?: number;
+  best_score?: number | null;
+  last_score?: number | null;
+  completed_at?: string | null;
   last_viewed_at: string;
   created_at?: string;
   user?: Pick<User, 'id' | 'email' | 'fullname' | 'avatar_url' | 'role'> & Partial<Pick<User, 'class_name' | 'sbd'>>;

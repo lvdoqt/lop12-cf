@@ -12,20 +12,48 @@ const teacherNotices = user?.role === 'teacher' ? await db.getTeacherNotices(fal
 const teacherTaskCount = teacherNotices.filter(notice => notice.kind === 'task').length;
 const forumUnread = user ? await db.getUnreadForumNotificationCount(user.id) : 0;
 
-// Đề thi giáo viên giao mà học sinh chưa làm xong
-let pendingExams: { id: string; title: string; deadline: string | null }[] = [];
+// Đề thi & bài học giáo viên giao mà học sinh chưa hoàn thành / chưa vào học
+let pendingAssignments: { href: string; icon: string; title: string; subtitle: string; deadline: string | null }[] = [];
 if (user?.role === 'student') {
   try {
-    const [assigned, myAttempts] = await Promise.all([db.getStudentAssignments(user.id), db.getAttempts(user.id)]);
-    const done = new Set(myAttempts.filter(a => a.finished_at).map(a => a.exam_id));
+    const [assigned, myAttempts, myViews] = await Promise.all([
+      db.getStudentAssignments(user.id),
+      db.getAttempts(user.id),
+      db.getUserAssignmentViews(user.id),
+    ]);
+    const doneExams = new Set(myAttempts.filter(a => a.finished_at).map(a => a.exam_id));
+    const viewByAssignId = new Map(myViews.map(v => [v.assignment_id, v]));
     const seen = new Set<string>();
     for (const a of assigned) {
-      if (a.type !== 'exam' || done.has(a.ref_id) || seen.has(a.ref_id)) continue;
-      seen.add(a.ref_id);
-      pendingExams.push({ id: a.ref_id, title: a.ref_title || 'Đề thi', deadline: a.deadline || null });
+      if (a.type === 'exam') {
+        const v = viewByAssignId.get(a.id);
+        const practiceDone = Boolean(v && ((v.completed_count || 0) > 0 || (v.document_views || 0) > 0));
+        const key = `exam:${a.ref_id}`;
+        if (doneExams.has(a.ref_id) || practiceDone || seen.has(key)) continue;
+        seen.add(key);
+        pendingAssignments.push({
+          href: `/exams/${a.ref_id}`,
+          icon: '📝',
+          title: a.ref_title || 'Đề thi',
+          subtitle: 'Bấm để vào làm bài',
+          deadline: a.deadline || null,
+        });
+      } else if (a.type === 'lesson') {
+        const v = viewByAssignId.get(a.id);
+        const key = `lesson:${a.ref_id}`;
+        if ((v && v.document_views > 0) || seen.has(key)) continue;
+        seen.add(key);
+        pendingAssignments.push({
+          href: `/${a.ref_id}`,
+          icon: '📖',
+          title: a.ref_title || 'Bài học',
+          subtitle: 'Bấm để vào học',
+          deadline: a.deadline || null,
+        });
+      }
     }
   } catch (e) {
-    console.error('[Navbar] pending exams error:', e);
+    console.error('[Navbar] pending assignments error:', e);
   }
 }
 ---
@@ -93,26 +121,26 @@ if (user?.role === 'student') {
           <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
           </svg>
-          {(pendingExams.length + forumUnread) > 0 && (
-            <span class={`absolute -right-0.5 -top-0.5 min-w-4 h-4 px-1 rounded-full text-white text-[9px] font-black flex items-center justify-center ring-2 ring-blue-600 dark:ring-blue-800 ${pendingExams.length > 0 ? 'bg-amber-500' : 'bg-rose-500'}`}>
-              {(pendingExams.length + forumUnread) > 9 ? '9+' : (pendingExams.length + forumUnread)}
+          {(pendingAssignments.length + forumUnread) > 0 && (
+            <span class={`absolute -right-0.5 -top-0.5 min-w-4 h-4 px-1 rounded-full text-white text-[9px] font-black flex items-center justify-center ring-2 ring-blue-600 dark:ring-blue-800 ${pendingAssignments.length > 0 ? 'bg-amber-500' : 'bg-rose-500'}`}>
+              {(pendingAssignments.length + forumUnread) > 9 ? '9+' : (pendingAssignments.length + forumUnread)}
             </span>
           )}
         </button>
         <div id="assign-bell-menu" class="hidden absolute right-0 mt-2 w-80 max-w-[90vw] bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden z-50">
           <div class="px-4 py-3 border-b border-gray-100 dark:border-slate-800 text-sm font-bold text-gray-900 dark:text-white">
-            Đề thi được giao {pendingExams.length > 0 && <span class="text-amber-600">({pendingExams.length})</span>}
+            Bài được giao chưa xong {pendingAssignments.length > 0 && <span class="text-amber-600">({pendingAssignments.length})</span>}
           </div>
-          {pendingExams.length === 0 ? (
-            <p class="px-4 py-5 text-center text-sm text-gray-400 dark:text-slate-500">Không có đề thi nào cần làm.</p>
+          {pendingAssignments.length === 0 ? (
+            <p class="px-4 py-5 text-center text-sm text-gray-400 dark:text-slate-500">Không có bài tập hay bài học nào chưa xong.</p>
           ) : (
             <ul class="max-h-64 overflow-y-auto divide-y divide-gray-100 dark:divide-slate-800">
-              {pendingExams.map(ex => (
+              {pendingAssignments.map(item => (
                 <li>
-                  <a href={`/exams/${ex.id}`} class="block px-4 py-3 hover:bg-gray-50 dark:hover:bg-slate-800/60 transition">
-                    <p class="text-sm font-semibold text-gray-800 dark:text-slate-100 truncate">📝 {ex.title}</p>
+                  <a href={item.href} class="block px-4 py-3 hover:bg-gray-50 dark:hover:bg-slate-800/60 transition">
+                    <p class="text-sm font-semibold text-gray-800 dark:text-slate-100 truncate">{item.icon} {item.title}</p>
                     <p class="text-xs text-gray-400 dark:text-slate-500 mt-0.5">
-                      {ex.deadline ? `Hạn: ${new Date(ex.deadline).toLocaleDateString('vi-VN')}` : 'Bấm để vào làm bài'}
+                      {item.deadline ? `Hạn: ${new Date(item.deadline).toLocaleDateString('vi-VN')}` : item.subtitle}
                     </p>
                   </a>
                 </li>

@@ -3058,14 +3058,19 @@ export const db = {
 
   async getCourseBySlug(slug: string): Promise<(Course & { subject?: Subject }) | null> {
     if (isInMockMode()) {
-      const course = mockCourses.find(c => c.slug === slug);
+      const course = mockCourses.find(c => c.slug === slug || c.id === slug);
       if (!course) return null;
       return { ...course, subject: mockSubjects.find(s => s.id === course.subject_id) };
     }
     return _courseBySlugCache.getOrLoad(slug, 60_000, async () => {
       const client = adminClient()!;
-      const { data, error } = await client.from('courses').select('*').eq('slug', slug).single();
-      if (error) return null;
+      const { data: bySlug } = await client.from('courses').select('*').eq('slug', slug).maybeSingle();
+      let data = bySlug;
+      if (!data) {
+        const { data: byId } = await client.from('courses').select('*').eq('id', slug).maybeSingle();
+        data = byId;
+      }
+      if (!data) return null;
       if (data?.subject_id) {
         const subjects = await this.getSubjects();
         return { ...data, subject: subjects.find(s => s.id === data.subject_id) || undefined };
@@ -4600,6 +4605,235 @@ export const db = {
       .in('assignment_id', assignIds);
     if (error) { console.error('[db.getClassAssignmentViews] error:', error); return []; }
     return (data || []) as ClassAssignmentView[];
+  },
+
+  async getUserAssignmentViews(userId: string): Promise<ClassAssignmentView[]> {
+    if (!userId) return [];
+    if (isInMockMode()) {
+      return mockAssignmentViews.filter(v => v.user_id === userId);
+    }
+    const client = adminClient();
+    if (!client) return [];
+    const { data, error } = await client
+      .from('class_assignment_views')
+      .select('*')
+      .eq('user_id', userId);
+    if (error) { console.error('[db.getUserAssignmentViews] error:', error); return []; }
+    return (data || []) as ClassAssignmentView[];
+  },
+
+  async recordExamAssignmentCompletion(
+    userId: string,
+    examId: string,
+    score: number | null,
+    options?: { examSlug?: string }
+  ): Promise<number> {
+    if (!userId || !examId) return 0;
+    const refs = [...new Set([examId, options?.examSlug].filter((v): v is string => Boolean(v)))];
+    if (refs.length === 0) return 0;
+
+    const now = new Date().toISOString();
+    const numericScore = score !== null && Number.isFinite(score) ? Math.round(score * 100) / 100 : null;
+
+    if (isInMockMode()) {
+      const classIds = mockClassMembers.filter(m => m.user_id === userId).map(m => m.class_id);
+      if (!classIds.length) return 0;
+      const matching = mockClassAssignments.filter(
+        a => classIds.includes(a.class_id) && a.type === 'exam' && refs.includes(a.ref_id)
+      );
+      for (const assign of matching) {
+        let record = mockAssignmentViews.find(v => v.assignment_id === assign.id && v.user_id === userId);
+        if (record) {
+          record.document_views = (record.document_views || 0) + 1;
+          record.completed_count = (record.completed_count || 0) + 1;
+          record.last_viewed_at = now;
+          record.completed_at = now;
+          if (numericScore !== null) {
+            record.last_score = numericScore;
+            record.best_score = record.best_score != null ? Math.max(Number(record.best_score), numericScore) : numericScore;
+          }
+        } else {
+          mockAssignmentViews.push({
+            id: `view-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            assignment_id: assign.id,
+            user_id: userId,
+            document_views: 1,
+            youtube_views: 0,
+            completed_count: 1,
+            best_score: numericScore,
+            last_score: numericScore,
+            completed_at: now,
+            last_viewed_at: now,
+            created_at: now,
+          });
+        }
+      }
+      return matching.length;
+    }
+
+    const client = adminClient();
+    if (!client) return 0;
+
+    const { data: memberRows, error: memberErr } = await client
+      .from('class_members')
+      .select('class_id')
+      .eq('user_id', userId);
+    if (memberErr) { console.error('[db.recordExamAssignmentCompletion] members error:', memberErr); return 0; }
+    const classIds = (memberRows || []).map((r: any) => r.class_id);
+    if (!classIds.length) return 0;
+
+    const { data: matching, error: assignErr } = await client
+      .from('class_assignments')
+      .select('id')
+      .in('class_id', classIds)
+      .eq('type', 'exam')
+      .in('ref_id', refs);
+    if (assignErr) { console.error('[db.recordExamAssignmentCompletion] assignments error:', assignErr); return 0; }
+    if (!matching || !matching.length) return 0;
+
+    const isMissingColumnError = (err: any): boolean => {
+      if (!err) return false;
+      if (err.code === '42703') return true;
+      const msg = String(err.message || '');
+      return msg.includes('column') && msg.includes('does not exist');
+    };
+
+    let recorded = 0;
+    for (const assign of matching as Array<{ id: string }>) {
+      const { data: existing } = await client
+        .from('class_assignment_views')
+        .select('*')
+        .eq('assignment_id', assign.id)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      const nextDocViews = ((existing?.document_views as number) || 0) + 1;
+      const nextCompletedCount = ((existing?.completed_count as number) || 0) + 1;
+      const existingBest = existing?.best_score != null ? Number(existing.best_score) : null;
+      const nextBestScore = numericScore !== null
+        ? (existingBest !== null ? Math.max(existingBest, numericScore) : numericScore)
+        : existingBest;
+      const nextLastScore = numericScore !== null
+        ? numericScore
+        : (existing?.last_score != null ? Number(existing.last_score) : null);
+
+      if (existing) {
+        const { error: updErr } = await client
+          .from('class_assignment_views')
+          .update({
+            document_views: nextDocViews,
+            completed_count: nextCompletedCount,
+            best_score: nextBestScore,
+            last_score: nextLastScore,
+            completed_at: now,
+            last_viewed_at: now,
+          })
+          .eq('id', existing.id);
+
+        if (updErr) {
+          if (isMissingColumnError(updErr)) {
+            const { error: fbErr } = await client
+              .from('class_assignment_views')
+              .update({ document_views: nextDocViews, last_viewed_at: now })
+              .eq('id', existing.id);
+            if (fbErr) console.error('[db.recordExamAssignmentCompletion] fallback update error:', fbErr);
+            else recorded++;
+          } else {
+            console.error('[db.recordExamAssignmentCompletion] update error:', updErr);
+          }
+        } else {
+          recorded++;
+        }
+      } else {
+        const { error: insErr } = await client
+          .from('class_assignment_views')
+          .insert([{
+            assignment_id: assign.id,
+            user_id: userId,
+            document_views: 1,
+            youtube_views: 0,
+            completed_count: 1,
+            best_score: nextBestScore,
+            last_score: nextLastScore,
+            completed_at: now,
+            last_viewed_at: now,
+          }]);
+
+        if (insErr) {
+          if (isMissingColumnError(insErr)) {
+            const { error: fbErr } = await client
+              .from('class_assignment_views')
+              .insert([{
+                assignment_id: assign.id,
+                user_id: userId,
+                document_views: 1,
+                youtube_views: 0,
+                last_viewed_at: now,
+              }]);
+            if (fbErr) console.error('[db.recordExamAssignmentCompletion] fallback insert error:', fbErr);
+            else recorded++;
+          } else {
+            console.error('[db.recordExamAssignmentCompletion] insert error:', insErr);
+          }
+        } else {
+          recorded++;
+        }
+      }
+    }
+    return recorded;
+  },
+
+  async recordTargetAssignmentView(
+    userId: string,
+    type: 'lesson' | 'course',
+    refIds: string[]
+  ): Promise<number> {
+    if (!userId) return 0;
+    const uniqueRefs = [...new Set(refIds.filter(Boolean))];
+    if (uniqueRefs.length === 0) return 0;
+
+    if (isInMockMode()) {
+      const classIds = mockClassMembers.filter(m => m.user_id === userId).map(m => m.class_id);
+      if (!classIds.length) return 0;
+      const matching = mockClassAssignments.filter(
+        a => classIds.includes(a.class_id) && a.type === type && uniqueRefs.includes(a.ref_id)
+      );
+      for (const assign of matching) {
+        await this.recordAssignmentView(assign.id, userId, 'document');
+      }
+      return matching.length;
+    }
+
+    const client = adminClient();
+    if (!client) return 0;
+
+    const { data: memberRows, error: memberErr } = await client
+      .from('class_members')
+      .select('class_id')
+      .eq('user_id', userId);
+    if (memberErr) { console.error('[db.recordTargetAssignmentView] members error:', memberErr); return 0; }
+    const classIds = (memberRows || []).map((r: any) => r.class_id);
+    if (!classIds.length) return 0;
+
+    const { data: matching, error: assignErr } = await client
+      .from('class_assignments')
+      .select('id')
+      .in('class_id', classIds)
+      .eq('type', type)
+      .in('ref_id', uniqueRefs);
+    if (assignErr) { console.error('[db.recordTargetAssignmentView] assignments error:', assignErr); return 0; }
+    if (!matching || !matching.length) return 0;
+
+    let recorded = 0;
+    for (const assign of matching as Array<{ id: string }>) {
+      try {
+        await this.recordAssignmentView(assign.id, userId, 'document');
+        recorded++;
+      } catch (err) {
+        console.error('[db.recordTargetAssignmentView] record error:', err);
+      }
+    }
+    return recorded;
   },
 
   // --------------------------------------------------------------------------
