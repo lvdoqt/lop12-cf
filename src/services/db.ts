@@ -4,7 +4,7 @@ import { mulberry32, uuidToSeed } from '../lib/random';
 import { isDynamicQuestion, instantiateDynamicTemplate } from '../lib/dynamic-quiz';
 import { extractMentionedNames as extractMentionNames } from '../lib/forum-security';
 import { toPgVector } from '../lib/forum-embeddings';
-import type { Subject, Question, Answer, Exam, Attempt, User, Blog, Comment, Course, CourseLesson, CourseEnrollment, LessonProgress, Category, CourseLessonQuiz, VideoQuizResponse, CourseLessonReviewQuestion, CourseLessonReviewAttempt, CourseLessonReviewAnswer, CourseLearningStatistic, LearnerSkillMastery, UserCourseInsights, TeacherNotice, Class, ClassMember, ClassAssignment, ClassAssignmentView, PadletBoard, PadletNote, PadletComment, PadletColor, PadletTheme, PadletLayoutMode, PadletColumn, ForumCategory, ForumThread, ForumPost, ForumAuthor, ForumThreadQuery, ForumStats, ForumReaction, ForumReactionKind, ForumInteractionState, ForumNotification, ForumReport, ForumReportReason, ForumReportStatus, ForumUserStat, ForumAnalytics, ForumThreadPage } from '../types';
+import type { Subject, Question, Answer, Exam, ExamSettings, Attempt, User, Blog, Comment, Course, CourseLesson, CourseEnrollment, LessonProgress, Category, CourseLessonQuiz, VideoQuizResponse, CourseLessonReviewQuestion, CourseLessonReviewAttempt, CourseLessonReviewAnswer, CourseLearningStatistic, LearnerSkillMastery, UserCourseInsights, TeacherNotice, Class, ClassMember, ClassAssignment, ClassAssignmentView, PadletBoard, PadletNote, PadletComment, PadletColor, PadletTheme, PadletLayoutMode, PadletColumn, ForumCategory, ForumThread, ForumPost, ForumAuthor, ForumThreadQuery, ForumStats, ForumReaction, ForumReactionKind, ForumInteractionState, ForumNotification, ForumReport, ForumReportReason, ForumReportStatus, ForumUserStat, ForumAnalytics, ForumThreadPage } from '../types';
 
 // Ã¢â€â‚¬Ã¢â€â‚¬ Cloudflare runtime env injection Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 // Middleware calls setRuntimeEnv() per-request with Cloudflare runtime.env.
@@ -738,12 +738,20 @@ export const db = {
   // --------------------------------------------------------------------------
   // EXAMS & EXAM QUESTIONS
   // --------------------------------------------------------------------------
-  async getExams(subjectId?: string, createdBy?: string): Promise<(Exam & { subject?: Subject })[]> {
+  async getExams(
+    subjectId?: string,
+    createdBy?: string,
+    options?: { includeRoomOnly?: boolean }
+  ): Promise<(Exam & { subject?: Subject })[]> {
+    const includeRoomOnly = Boolean(options?.includeRoomOnly);
+    const filterVisible = <T extends { settings?: ExamSettings | null }>(list: T[]): T[] =>
+      includeRoomOnly ? list : list.filter(e => !e.settings?.room_only);
+
     if (isInMockMode()) {
       let exams = mockExams;
-      if (subjectId) exams = mockExams.filter(e => e.subject_id === subjectId);
+      if (subjectId) exams = exams.filter(e => e.subject_id === subjectId);
       if (createdBy) exams = exams.filter(e => e.created_by === createdBy);
-      return exams.map(e => ({ ...e, subject: mockSubjects.find(s => s.id === e.subject_id) }));
+      return filterVisible(exams).map(e => ({ ...e, subject: mockSubjects.find(s => s.id === e.subject_id) }));
     }
     // Use admin client to bypass RLS for server-side reads (auth.uid() is null in SSR)
     const client = adminClient()!;
@@ -753,10 +761,10 @@ export const db = {
       if (createdBy) query = query.eq('created_by', createdBy);
       const { data, error } = await query;
       if (error) { console.error('[db.getExams] error:', error); throw error; }
-      return data || [];
+      return filterVisible(data || []);
     };
     if (!createdBy) {
-      return _examsCache.getOrLoad(`sub:${subjectId || 'all'}`, 30_000, load);
+      return _examsCache.getOrLoad(`sub:${subjectId || 'all'}:ro:${includeRoomOnly ? 1 : 0}`, 30_000, load);
     }
     return load();
   },
@@ -796,12 +804,13 @@ export const db = {
 
   async countExams(): Promise<number> {
     if (isInMockMode()) {
-      return mockExams.length;
+      return mockExams.filter(e => !e.settings?.room_only).length;
     }
     const client = adminClient()!;
     const { count, error } = await client
       .from('exams')
-      .select('id', { count: 'exact', head: true });
+      .select('id', { count: 'exact', head: true })
+      .or('settings.is.null,settings->>room_only.is.null,settings->>room_only.neq.true');
     if (error) {
       console.error('[db.countExams]', error);
       return 0;
@@ -6527,6 +6536,7 @@ export const roomStore = {
     room_id: string;
     room_code: string;
     exam_id: string;
+    subject_id: string | null;
     exam_title: string;
     class_name: string | null;
     room_status: 'waiting' | 'active' | 'closed';
@@ -6560,6 +6570,7 @@ export const roomStore = {
           room_id: p.room_id,
           room_code: room?.code || '—',
           exam_id: room?.exam_id || '',
+          subject_id: exam?.subject_id || null,
           exam_title: room?.exam_title || exam?.title || 'Phòng thi trực tuyến',
           class_name: room?.class_name || null,
           room_status: room?.status || 'closed',
@@ -6658,7 +6669,7 @@ export const roomStore = {
     if (examIds.length > 0) {
       const { data: examsData } = await client
         .from('exams')
-        .select('id, title, exam_type, settings, subject:subjects(name, slug)')
+        .select('id, title, subject_id, exam_type, settings, subject:subjects(name, slug)')
         .in('id', examIds);
       for (const ex of examsData || []) {
         examById.set((ex as any).id, ex);
@@ -6677,6 +6688,7 @@ export const roomStore = {
           room_id: normalized.room_id,
           room_code: room.code,
           exam_id: room.exam_id,
+          subject_id: exam?.subject_id || null,
           exam_title: room.exam_title || exam?.title || 'Phòng thi trực tuyến',
           class_name: room.class_name || null,
           room_status: room.status,

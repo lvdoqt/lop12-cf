@@ -146,6 +146,8 @@ export interface ExamSettings {
   max_attempts?: number | null;
   /** Controls when students can view correct answers and explanations after submitting */
   show_answers_mode?: ShowAnswersMode;
+  /** When true, this exam was created exclusively for virtual exam rooms (/giao-vien/phong-thi) and must not appear publicly on /de-thi */
+  room_only?: boolean;
 }
 
 export interface Exam {

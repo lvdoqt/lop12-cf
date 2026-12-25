@@ -93,7 +93,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
           category_id: null,
           exam_type: 'mock_thpt',
           created_by: user.id,
-          settings: { is_graded: true },
+          settings: { is_graded: true, room_only: true },
         },
         questionIds
       );

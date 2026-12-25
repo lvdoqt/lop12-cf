@@ -22,6 +22,9 @@ const exam = await db.getExamBySlug(id);
 if (!exam) {
   return Astro.redirect('/de-thi');
 }
+if (exam.settings?.room_only && !isStaff) {
+  return Astro.redirect('/thi-online');
+}
 
 const isPractice = modeParam === 'practice' && !exam.settings?.is_graded;
 

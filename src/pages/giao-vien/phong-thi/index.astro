@@ -11,14 +11,14 @@ if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
   return Astro.redirect(withBase('/dashboard'));
 }
 
-// Load exams, existing rooms, teacher classes, and subjects in parallel
+// Load exams (including teacher's room-only exams), existing rooms, teacher classes, and subjects in parallel
 const [exams, teacherRooms, teacherClasses, subjects] = await Promise.all([
-  db.getExams(undefined, user.id),
+  db.getExams(undefined, user.id, { includeRoomOnly: true }),
   roomStore.getTeacherRooms(user.id),
   db.getClasses(user.role === 'admin' ? undefined : user.id),
   db.getSubjects(),
 ]);
-// Also get all exams if teacher has no exams yet
+// Also get all public exams if teacher has no exams yet
 const allExams = exams.length > 0 ? exams : await db.getExams();
 ---
 

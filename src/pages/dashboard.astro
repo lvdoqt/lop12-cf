@@ -47,8 +47,8 @@ const [
   isTeacher ? db.getCourses({ createdBy: user.id }) : Promise.resolve([]),
   !isTeacher ? db.getUserActivityDates(user.id, 90) : Promise.resolve([]),
   !isTeacher ? db.getStudentWrongAnswers(user.id, 60) : Promise.resolve([]),
-  !isTeacher ? roomStore.getActiveRoomsForStudent(user.id) : Promise.resolve([]),
-  !isTeacher ? roomStore.getStudentRoomHistory(user.id, user.fullname) : Promise.resolve([]),
+  !isTeacher ? roomStore.getActiveRoomsForStudent(user.id).catch(() => []) : Promise.resolve([]),
+  !isTeacher ? roomStore.getStudentRoomHistory(user.id, user.fullname).catch(() => []) : Promise.resolve([]),
 ]);
 
 const studyGoal = !isTeacher ? parseStudyGoalCookie(Astro.cookies.get(STUDY_GOAL_COOKIE)?.value) : null;
@@ -90,7 +90,8 @@ const completedFromAttempts = completedAttempts.map(a => {
   const maxScore = a.exam ? getEffectiveExamScoring(a.exam).maxScore : 10;
   const numScore = Number(a.score || 0);
   const pct = maxScore > 0 ? Math.min(100, Math.round((numScore / maxScore) * 1000) / 10) : 0;
-  return { attempt: a, maxScore, numScore, pct, sortAt: new Date(a.finished_at || a.started_at).getTime() };
+  const subjectId = (a.exam as any)?.subject_id || (a.exam as any)?.subject?.id || null;
+  return { attempt: a, subjectId, maxScore, numScore, pct, sortAt: new Date(a.finished_at || a.started_at).getTime() };
 });
 const completedFromRooms = studentRoomHistory
   .filter(rh => rh.score !== null)
@@ -98,7 +99,7 @@ const completedFromRooms = studentRoomHistory
     const maxScore = rh.max_score > 0 ? rh.max_score : 10;
     const numScore = Number(rh.score || 0);
     const pct = maxScore > 0 ? Math.min(100, Math.round((numScore / maxScore) * 1000) / 10) : 0;
-    return { attempt: null as any, maxScore, numScore, pct, sortAt: new Date(rh.submitted_at || rh.joined_at).getTime() };
+    return { attempt: null as any, subjectId: rh.subject_id || null, maxScore, numScore, pct, sortAt: new Date(rh.submitted_at || rh.joined_at).getTime() };
   });
 const completedWithScale = [...completedFromAttempts, ...completedFromRooms].sort((a, b) => b.sortAt - a.sortAt);
 
@@ -135,7 +136,7 @@ const chartData = recentHistory.map(x => (usePctHistoryChart ? Math.round(x.pct)
 // Chart 2: Hiệu suất TB theo môn học (0–100%, chuẩn hóa theo maxScore của từng đề)
 const subjectScoreMap = new Map<string, { totalPct: number; total10: number; count10: number; count: number }>();
 for (const item of completedWithScale) {
-  const sid = (item.attempt.exam as any)?.subject_id || (item.attempt.exam as any)?.subject?.id;
+  const sid = item.subjectId || (item.attempt?.exam as any)?.subject_id || (item.attempt?.exam as any)?.subject?.id;
   if (!sid) continue;
   const ex = subjectScoreMap.get(sid) || { totalPct: 0, total10: 0, count10: 0, count: 0 };
   subjectScoreMap.set(sid, {
@@ -307,10 +308,10 @@ if (isTeacher) {
       />
       <DashboardCard
         title={isTeacher ? 'Môn đã tạo câu hỏi' : 'Tỷ lệ đạt (≥50%)'}
-        value={isTeacher ? `${subjects.length} môn` : (completedAttempts.length > 0 ? `${passRate}%` : 'N/A')}
-        description={isTeacher ? 'Ngân hàng câu hỏi' : (completedAttempts.length > 0 ? `${subjectsTried}/${subjects.length} môn đã thi` : 'Chưa có dữ liệu')}
+        value={isTeacher ? `${subjects.length} môn` : (completedWithScale.length > 0 ? `${passRate}%` : 'N/A')}
+        description={isTeacher ? 'Ngân hàng câu hỏi' : (completedWithScale.length > 0 ? `${subjectsTried}/${subjects.length} môn đã thi` : 'Chưa có dữ liệu')}
         icon="progress"
-        color={isTeacher ? 'blue' : (passRate >= 80 ? 'emerald' : passRate >= 50 ? 'amber' : completedAttempts.length > 0 ? 'rose' : 'blue')}
+        color={isTeacher ? 'blue' : (passRate >= 80 ? 'emerald' : passRate >= 50 ? 'amber' : completedWithScale.length > 0 ? 'rose' : 'blue')}
       />
     </div>)}
 
@@ -512,9 +513,13 @@ if (isTeacher) {
               doneAttemptExamIds.has(a.ref_id) ||
               roomScore !== undefined ||
               Boolean(view && ((view.completed_count || 0) > 0 || (view.document_views || 0) > 0));
+            const roomTagMatch = String(a.note || '').match(/\[ROOM:([A-Z0-9]{4,10})\]/i);
+            const assignHref = roomTagMatch
+              ? `/thi-online?code=${roomTagMatch[1].toUpperCase()}`
+              : `/exams/${a.ref_id}`;
             return (
               <a
-                href={`/exams/${a.ref_id}`}
+                href={assignHref}
                 class={`flex items-center gap-4 p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800/80 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all group ${isDone ? 'border-l-4 border-l-emerald-500' : ''}`}
               >
                 <div class="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0 group-hover:scale-110 transition">

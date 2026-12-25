@@ -22,6 +22,9 @@ if (!exam) {
 
 const user = Astro.locals.user;
 const isStaff = Boolean(user && (user.role === 'admin' || user.role === 'teacher'));
+if (exam.settings?.room_only && !isStaff) {
+  return Astro.redirect('/thi-online');
+}
 const questions = await db.getQuestionsByExamId(exam.id);
 const questionsCount = calculateEffectiveQuestionCount(questions, exam.settings);
 const isGraded = Boolean(exam.settings?.is_graded);
