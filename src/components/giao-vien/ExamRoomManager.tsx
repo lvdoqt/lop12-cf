@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { withBase } from '../../lib/base';
+import { SAMPLE_ROOM_EXAM_JSON } from '../../lib/exam-json-import';
 
 interface ExamRoom {
   id: string;
@@ -31,10 +32,23 @@ interface TeacherClassOption {
   memberCount: number;
 }
 
+interface ExamOption {
+  id: string;
+  title: string;
+  duration: number;
+  subject?: { name: string };
+}
+
+interface SubjectOption {
+  id: string;
+  name: string;
+}
+
 interface Props {
-  exams: { id: string; title: string; duration: number; subject?: { name: string } }[];
+  exams: ExamOption[];
   teacherRooms: ExamRoom[];
   classes: TeacherClassOption[];
+  subjects: SubjectOption[];
 }
 
 function formatTime(iso: string | null) {
@@ -46,6 +60,37 @@ function parseScore(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
   return Number.isNaN(n) ? null : n;
+}
+
+function previewJsonStatus(raw: string): { ok: boolean; count: number; title?: string; error?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    let cleaned = trimmed;
+    const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) cleaned = fence[1].trim();
+    let parsed: any;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch {
+      const repaired = cleaned.replace(
+        /"((?:\\.|[^"\\])*)"/g,
+        (match) => match.replace(/\\(?!["\\/u]|n(?![a-zA-Z]))/g, '\\\\')
+      );
+      parsed = JSON.parse(repaired);
+    }
+    const questions = Array.isArray(parsed) ? parsed : parsed?.questions;
+    if (!Array.isArray(questions) || questions.length === 0) {
+      return { ok: false, count: 0, error: 'JSON phải là mảng [...] hoặc { "questions": [...] } có ít nhất 1 câu.' };
+    }
+    return {
+      ok: true,
+      count: questions.length,
+      title: !Array.isArray(parsed) && typeof parsed?.title === 'string' ? parsed.title : undefined,
+    };
+  } catch (e: any) {
+    return { ok: false, count: 0, error: e?.message || 'Cú pháp JSON không hợp lệ.' };
+  }
 }
 
 function StatusBadge({ status }: { status: ExamRoom['status'] }) {
@@ -63,25 +108,39 @@ function StatusBadge({ status }: { status: ExamRoom['status'] }) {
   );
 }
 
-export default function ExamRoomManager({ exams, teacherRooms: initialRooms, classes }: Props) {
+export default function ExamRoomManager({ exams: initialExams, teacherRooms: initialRooms, classes, subjects }: Props) {
   const [rooms, setRooms] = useState<ExamRoom[]>(initialRooms);
+  const [examList, setExamList] = useState<ExamOption[]>(initialExams);
   const [activeRoom, setActiveRoom] = useState<ExamRoom | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
+
+  // Create mode: existing exam vs paste JSON
+  const [createMode, setCreateMode] = useState<'existing' | 'json'>('existing');
   const [selectedExamId, setSelectedExamId] = useState('');
+  const [jsonText, setJsonText] = useState('');
+  const [jsonTitle, setJsonTitle] = useState('');
+  const [jsonDuration, setJsonDuration] = useState('45');
+  const [jsonSubjectId, setJsonSubjectId] = useState(subjects[0]?.id || '');
+
   const [selectedClassId, setSelectedClassId] = useState('');
   const [notifyStudents, setNotifyStudents] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
+
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inFlightRef = useRef(false);
   const lastFetchedAtRef = useRef<number>(Date.now());
 
+  const jsonPreview = useMemo(() => previewJsonStatus(jsonText), [jsonText]);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(prev => (prev === msg ? '' : prev)), 5000);
+    setTimeout(() => setToast(prev => (prev === msg ? '' : prev)), 6000);
   }, []);
 
   // Fetch participants for a room (works for waiting, active, AND closed rooms)
@@ -106,7 +165,6 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
 
   useEffect(() => {
     if (!activeRoom) return;
-    // Always fetch once so closed rooms still show saved scores
     pollParticipants(activeRoom);
 
     if (activeRoom.status === 'closed') return;
@@ -126,35 +184,98 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
     };
   }, [activeRoom?.id, activeRoom?.status, pollParticipants]);
 
+  function handleJsonFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const content = String(ev.target?.result ?? '');
+      setJsonText(content);
+      setError('');
+      const check = previewJsonStatus(content);
+      if (check?.ok && check.title && !jsonTitle.trim()) {
+        setJsonTitle(check.title);
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  }
+
   async function createRoom() {
-    if (!selectedExamId) { setError('Vui lòng chọn đề thi'); return; }
-    setCreating(true); setError(''); setToast('');
+    setError('');
+    setToast('');
+
+    if (createMode === 'existing' && !selectedExamId) {
+      setError('Vui lòng chọn đề thi');
+      return;
+    }
+    if (createMode === 'json') {
+      if (!jsonText.trim()) {
+        setError('Vui lòng dán nội dung JSON đề thi');
+        return;
+      }
+      if (jsonPreview && !jsonPreview.ok) {
+        setError(jsonPreview.error || 'JSON không hợp lệ');
+        return;
+      }
+    }
+
+    setCreating(true);
     try {
+      const payload =
+        createMode === 'existing'
+          ? {
+              examId: selectedExamId,
+              classId: selectedClassId || null,
+              notifyStudents: selectedClassId ? notifyStudents : false,
+            }
+          : {
+              jsonRaw: jsonText,
+              examTitle: jsonTitle.trim() || undefined,
+              duration: Number(jsonDuration) || 45,
+              subjectId: jsonSubjectId || undefined,
+              classId: selectedClassId || null,
+              notifyStudents: selectedClassId ? notifyStudents : false,
+            };
+
       const res = await fetch(withBase('/api/giao-vien/rooms'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          examId: selectedExamId,
-          classId: selectedClassId || null,
-          notifyStudents: selectedClassId ? notifyStudents : false,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!res.ok) { setError(data.error || 'Lỗi tạo phòng'); return; }
+      if (!res.ok) {
+        setError(data.error || 'Lỗi tạo phòng');
+        return;
+      }
+
+      if (data.createdExam) {
+        setExamList(prev => [data.createdExam, ...prev]);
+        setJsonText('');
+        setJsonTitle('');
+      }
+
       setRooms(prev => [data.room, ...prev]);
       setActiveRoom(data.room);
       setParticipants([]);
+
       if (selectedClassId && notifyStudents) {
         const clsName = data.room?.class_name || classes.find(c => c.id === selectedClassId)?.name || 'lớp';
         const cnt = Number(data.notifiedCount || 0);
-        showToast(cnt > 0
-          ? `Đã tạo phòng ${data.room.code} và thông báo đến ${cnt} học sinh lớp ${clsName}.`
-          : `Đã tạo phòng ${data.room.code} và giao vào lớp ${clsName}.`);
+        showToast(
+          cnt > 0
+            ? `Đã tạo phòng ${data.room.code} và thông báo đến ${cnt} học sinh lớp ${clsName}.`
+            : `Đã tạo phòng ${data.room.code} và giao vào lớp ${clsName}.`
+        );
       } else {
-        showToast(`Đã tạo phòng thi ${data.room.code}.`);
+        showToast(
+          data.createdExam
+            ? `Đã tạo đề từ JSON & mở phòng thi ${data.room.code}.`
+            : `Đã tạo phòng thi ${data.room.code}.`
+        );
       }
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message || 'Lỗi kết nối');
     } finally {
       setCreating(false);
     }
@@ -180,6 +301,36 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
       const data = await res.json();
       setActiveRoom(data.room);
       setRooms(prev => prev.map(r => r.id === data.room.id ? data.room : r));
+    }
+  }
+
+  async function deleteRoom(room: ExamRoom, e?: React.MouseEvent) {
+    if (e) e.stopPropagation();
+    if (!confirm(`Xóa vĩnh viễn phòng thi ${room.code} (${room.exam_title || 'Đề thi'})? Dữ liệu học sinh trong phòng cũng sẽ bị xóa.`)) {
+      return;
+    }
+    setDeletingId(room.id);
+    setError('');
+    try {
+      const res = await fetch(withBase(`/api/giao-vien/rooms?id=${room.id}&action=delete`), {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(data?.error || 'Không thể xóa phòng thi.');
+        return;
+      }
+      setRooms(prev => prev.filter(r => r.id !== room.id));
+      if (activeRoom?.id === room.id) {
+        setActiveRoom(null);
+        setParticipants([]);
+        setShowQrModal(false);
+      }
+      showToast(`Đã xóa phòng thi ${room.code}.`);
+    } catch (err: any) {
+      setError(err?.message || 'Lỗi kết nối khi xóa phòng thi.');
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -244,6 +395,11 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
           <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-sm font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
             <span>✓ {toast}</span>
             <button onClick={() => setToast('')} className="text-xs underline">Đóng</button>
+          </div>
+        )}
+        {error && (
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/50 text-sm font-semibold text-red-600 dark:text-red-300">
+            {error}
           </div>
         )}
 
@@ -349,7 +505,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
             {activeRoom.status !== 'closed' && (
               <button
                 onClick={() => closeRoom(activeRoom)}
-                className="flex items-center gap-2 px-4 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/40 text-sm font-semibold rounded-xl transition"
+                className="flex items-center gap-2 px-4 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/20 dark:hover:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/40 text-sm font-semibold rounded-xl transition"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -357,6 +513,16 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
                 Đóng phòng
               </button>
             )}
+            <button
+              onClick={() => deleteRoom(activeRoom)}
+              disabled={deletingId === activeRoom.id}
+              className="flex items-center gap-2 px-4 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/40 text-sm font-semibold rounded-xl transition disabled:opacity-50"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+              {deletingId === activeRoom.id ? 'Đang xóa...' : 'Xóa phòng'}
+            </button>
           </div>
         </div>
 
@@ -507,46 +673,197 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
   // ── Panel: create room / room list ─────────────────────────────────────────
   return (
     <div className="space-y-6">
+      {toast && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-sm font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+          <span>✓ {toast}</span>
+          <button onClick={() => setToast('')} className="text-xs underline">Đóng</button>
+        </div>
+      )}
+
       {/* Create room card */}
       <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
-          <svg className="w-5 h-5 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-          </svg>
-          Tạo phòng thi mới
-        </h2>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <svg className="w-5 h-5 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+            Tạo phòng thi mới
+          </h2>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Đề thi *</label>
-            <select
-              value={selectedExamId}
-              onChange={e => { setSelectedExamId(e.target.value); setError(''); }}
-              className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          {/* Mode Tabs */}
+          <div className="inline-flex rounded-xl bg-gray-100 dark:bg-slate-800 p-1 text-xs font-bold self-start">
+            <button
+              type="button"
+              onClick={() => { setCreateMode('existing'); setError(''); }}
+              className={`px-3.5 py-1.5 rounded-lg transition ${
+                createMode === 'existing'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                  : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'
+              }`}
             >
-              <option value="">— Chọn đề thi —</option>
-              {exams.map(e => (
-                <option key={e.id} value={e.id}>{e.title} ({e.duration}p)</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Giao cho lớp (tùy chọn)</label>
-            <select
-              value={selectedClassId}
-              onChange={e => setSelectedClassId(e.target.value)}
-              className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              Từ đề thi có sẵn
+            </button>
+            <button
+              type="button"
+              onClick={() => { setCreateMode('json'); setError(''); }}
+              className={`px-3.5 py-1.5 rounded-lg transition ${
+                createMode === 'json'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                  : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'
+              }`}
             >
-              <option value="">— Không chọn lớp (chỉ dùng mã/QR) —</option>
-              {classes.map(c => (
-                <option key={c.id} value={c.id}>
-                  {c.name}{c.subject ? ` · ${c.subject}` : ''} ({c.memberCount} HS)
-                </option>
-              ))}
-            </select>
+              {'{ }'} Dán JSON tạo đề
+            </button>
           </div>
         </div>
+
+        {createMode === 'existing' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Đề thi *</label>
+              <select
+                value={selectedExamId}
+                onChange={e => { setSelectedExamId(e.target.value); setError(''); }}
+                className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="">— Chọn đề thi —</option>
+                {examList.map(e => (
+                  <option key={e.id} value={e.id}>{e.title} ({e.duration}p)</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Giao cho lớp (tùy chọn)</label>
+              <select
+                value={selectedClassId}
+                onChange={e => setSelectedClassId(e.target.value)}
+                className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="">— Không chọn lớp (chỉ dùng mã/QR) —</option>
+                {classes.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.subject ? ` · ${c.subject}` : ''} ({c.memberCount} HS)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-1">
+                <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Tên đề thi (tùy chọn)</label>
+                <input
+                  type="text"
+                  value={jsonTitle}
+                  onChange={e => setJsonTitle(e.target.value)}
+                  placeholder="Tự lấy từ JSON nếu bỏ trống"
+                  className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Môn học</label>
+                <select
+                  value={jsonSubjectId}
+                  onChange={e => setJsonSubjectId(e.target.value)}
+                  className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  {subjects.map(s => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Thời gian (phút)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  value={jsonDuration}
+                  onChange={e => setJsonDuration(e.target.value)}
+                  className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+                  Dán JSON câu hỏi * <span className="font-normal">(hỗ trợ single_choice, msq, true_false_multi, sa, read, matching, LaTeX)</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleJsonFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 transition"
+                  >
+                    Tải file .json
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setJsonText(SAMPLE_ROOM_EXAM_JSON);
+                      if (!jsonTitle.trim()) setJsonTitle('Kiểm tra nhanh 15 phút - Toán 12');
+                      setError('');
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition"
+                  >
+                    Chèn mẫu JSON
+                  </button>
+                  {jsonText && (
+                    <button
+                      type="button"
+                      onClick={() => { setJsonText(''); setError(''); }}
+                      className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-slate-300 hover:bg-gray-200 transition"
+                    >
+                      Xóa trắng
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                value={jsonText}
+                onChange={e => { setJsonText(e.target.value); setError(''); }}
+                rows={8}
+                placeholder={'{\n  "title": "Đề kiểm tra nhanh",\n  "questions": [\n    { "type": "single_choice", "question": "...", "option_a": "...", "option_b": "...", "option_c": "...", "option_d": "...", "correct_option": "A" }\n  ]\n}'}
+                className="w-full px-4 py-3 border border-gray-300 dark:border-slate-700 rounded-xl bg-gray-50 dark:bg-slate-800/80 text-gray-900 dark:text-slate-100 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              {jsonPreview && (
+                <p className={`mt-1.5 text-xs font-semibold ${jsonPreview.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
+                  {jsonPreview.ok
+                    ? `✓ JSON hợp lệ: ${jsonPreview.count} câu hỏi${jsonPreview.title ? ` — "${jsonPreview.title}"` : ''}`
+                    : `✕ ${jsonPreview.error}`}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Giao cho lớp (tùy chọn)</label>
+              <select
+                value={selectedClassId}
+                onChange={e => setSelectedClassId(e.target.value)}
+                className="w-full md:w-1/2 px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="">— Không chọn lớp (chỉ dùng mã/QR) —</option>
+                {classes.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.subject ? ` · ${c.subject}` : ''} ({c.memberCount} HS)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
           {selectedClassId ? (
@@ -567,7 +884,10 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
 
           <button
             onClick={createRoom}
-            disabled={creating || !selectedExamId}
+            disabled={
+              creating ||
+              (createMode === 'existing' ? !selectedExamId : !jsonText.trim() || (jsonPreview !== null && !jsonPreview.ok))
+            }
             className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-xl transition flex items-center justify-center gap-2 shrink-0"
           >
             {creating ? (
@@ -580,7 +900,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
               </svg>
             )}
-            Mở phòng & Tạo QR
+            {createMode === 'json' ? 'Tạo đề từ JSON & Mở phòng' : 'Mở phòng & Tạo QR'}
           </button>
         </div>
 
@@ -592,7 +912,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
         <div>
           <h3 className="text-sm font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-3">Phòng thi gần đây</h3>
           <div className="space-y-2">
-            {rooms.slice(0, 20).map(room => (
+            {rooms.slice(0, 30).map(room => (
               <div
                 key={room.id}
                 className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl px-5 py-4 flex items-center justify-between gap-4 hover:border-emerald-300 dark:hover:border-emerald-700 transition-colors cursor-pointer"
@@ -614,11 +934,22 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                   <StatusBadge status={room.status} />
                   <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hidden sm:inline">
                     {room.status === 'closed' ? 'Xem điểm →' : 'Quản lý →'}
                   </span>
+                  <button
+                    type="button"
+                    onClick={(e) => deleteRoom(room, e)}
+                    disabled={deletingId === room.id}
+                    title="Xóa phòng thi"
+                    className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 border border-transparent hover:border-red-200 dark:hover:border-red-800/40 transition disabled:opacity-50"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                  </button>
                 </div>
               </div>
             ))}
@@ -632,7 +963,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms, cla
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
           </svg>
           <p className="font-medium text-base">Chưa có phòng thi nào</p>
-          <p className="text-sm mt-1">Chọn một đề thi (và lớp học nếu muốn) rồi nhấn <strong>Mở phòng & Tạo QR</strong></p>
+          <p className="text-sm mt-1">Chọn một đề thi có sẵn hoặc dán JSON rồi nhấn <strong>Mở phòng & Tạo QR</strong></p>
         </div>
       )}
     </div>

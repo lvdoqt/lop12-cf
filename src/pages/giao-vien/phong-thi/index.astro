@@ -11,11 +11,12 @@ if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
   return Astro.redirect(withBase('/dashboard'));
 }
 
-// Load exams, existing rooms, and teacher classes in parallel
-const [exams, teacherRooms, teacherClasses] = await Promise.all([
+// Load exams, existing rooms, teacher classes, and subjects in parallel
+const [exams, teacherRooms, teacherClasses, subjects] = await Promise.all([
   db.getExams(undefined, user.id),
   roomStore.getTeacherRooms(user.id),
   db.getClasses(user.role === 'admin' ? undefined : user.id),
+  db.getSubjects(),
 ]);
 // Also get all exams if teacher has no exams yet
 const allExams = exams.length > 0 ? exams : await db.getExams();
@@ -79,6 +80,7 @@ const allExams = exams.length > 0 ? exams : await db.getExams();
         subject: c.subject,
         memberCount: c.memberCount ?? 0,
       }))}
+      subjects={subjects.map(s => ({ id: s.id, name: s.name }))}
     />
   </div>
 </Layout>

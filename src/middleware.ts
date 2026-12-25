@@ -314,12 +314,16 @@ export const onRequest = defineMiddleware(async (context, next) => {
       finalResponse.headers.set('Cache-Control', 'public, max-age=120, s-maxage=300, stale-while-revalidate=3600');
     }
     // Danh sách đề thi & V-SAT (public cho khách): 5m browser, 10m CDN
-    else if (path === '/de-thi' || path === '/v-sat' || path === '/thi-online') {
+    else if (path === '/de-thi' || path === '/v-sat') {
       finalResponse.headers.set('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=3600');
     }
     // Trang bình chọn khảo sát nhanh (public cho học sinh quét QR): 5s browser, 10s CDN
     else if (/^\/thi-online\/poll\/[^/]+$/.test(path)) {
       finalResponse.headers.set('Cache-Control', 'public, max-age=5, s-maxage=10, stale-while-revalidate=20');
+    }
+    // Trang vào phòng thi / phòng thi trực tuyến: không cache CDN để luôn điền đúng tên học sinh đang đăng nhập
+    else if (path === '/thi-online' || path.startsWith('/thi-online/')) {
+      finalResponse.headers.set('Cache-Control', 'private, no-store');
     }
     // Trang đề thi info (public): 30m browser, 1h CDN
     else if (isExamInfoPage) {

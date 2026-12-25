@@ -4,9 +4,11 @@ import Layout from '../../layouts/Layout.astro';
 export const prerender = false;
 
 // Pre-fill code from query param if provided
-const codeParam = Astro.url.searchParams.get('code') || '';
+const codeParam = (Astro.url.searchParams.get('code') || '').replace(/[^0-9]/g, '').slice(0, 4);
 const user = Astro.locals.user;
-const defaultName = user?.fullname || '';
+const defaultName = (user?.fullname?.trim() || user?.email?.split('@')[0] || '').trim();
+const isAutoFilled = Boolean(user && defaultName);
+const userClassName = user?.class_name?.trim() || '';
 ---
 
 <Layout title="Phòng thi trực tuyến">
@@ -36,7 +38,7 @@ const defaultName = user?.fullname || '';
 
         <!-- Room info preview -->
         <div id="room-preview" class="hidden mb-5 p-4 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-xl">
-          <p class="text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide mb-1">De thi</p>
+          <p class="text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide mb-1">Đề thi</p>
           <p id="room-exam-title" class="font-bold text-gray-900 dark:text-white text-sm"></p>
           <p id="room-duration" class="text-xs text-gray-500 dark:text-slate-400 mt-0.5"></p>
         </div>
@@ -44,7 +46,7 @@ const defaultName = user?.fullname || '';
         <form id="join-form" class="space-y-4" onsubmit="return false;">
           <!-- Room code -->
           <div>
-            <label class="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1.5" for="room-code">Ma phong</label>
+            <label class="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1.5" for="room-code">Mã phòng</label>
             <input
               type="text"
               id="room-code"
@@ -52,6 +54,7 @@ const defaultName = user?.fullname || '';
               value={codeParam}
               placeholder="VD: 9785"
               maxlength="4"
+              inputmode="numeric"
               autocomplete="off"
               class="w-full px-4 py-3 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white font-mono text-xl tracking-[0.3em] text-center uppercase font-bold placeholder:font-normal placeholder:tracking-normal placeholder:text-gray-400 placeholder:text-base focus:outline-none focus:ring-2 focus:ring-emerald-500 dark:focus:ring-emerald-600 transition"
             />
@@ -59,7 +62,15 @@ const defaultName = user?.fullname || '';
 
           <!-- Display name -->
           <div>
-            <label class="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1.5" for="display-name">Tên của bạn</label>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label class="block text-sm font-semibold text-gray-700 dark:text-slate-300" for="display-name">Tên học sinh</label>
+              <span
+                id="autofill-badge"
+                class={`${isAutoFilled ? 'inline-flex' : 'hidden'} items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50`}
+              >
+                ✓ Đã điền từ tài khoản
+              </span>
+            </div>
             <input
               type="text"
               id="display-name"
@@ -69,6 +80,11 @@ const defaultName = user?.fullname || '';
               maxlength="50"
               class="w-full px-4 py-3 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-base focus:outline-none focus:ring-2 focus:ring-emerald-500 dark:focus:ring-emerald-600 transition"
             />
+            {userClassName && (
+              <p class="mt-1.5 text-xs text-gray-500 dark:text-slate-400">
+                Lớp: <strong class="text-gray-700 dark:text-slate-200">{userClassName}</strong>
+              </p>
+            )}
           </div>
 
           <button
@@ -79,20 +95,27 @@ const defaultName = user?.fullname || '';
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
             </svg>
-            Vao phong thi
+            Vào phòng thi
           </button>
         </form>
 
         <p class="text-xs text-gray-400 dark:text-slate-500 text-center mt-5 leading-relaxed">
-          Ban khong can dang nhap. Chi can ma phong cua giao vien la co the tham gia.
+          {user
+            ? 'Tên đã được tự động điền theo tài khoản đang đăng nhập. Bạn có thể chỉnh sửa trước khi vào phòng.'
+            : 'Bạn không cần đăng nhập. Chỉ cần mã phòng của giáo viên là có thể tham gia.'}
         </p>
       </div>
     </div>
   </div>
 
   <script>
+    import { supabase } from '../../lib/supabase';
+
+    const withBase = (p: string) => (window as any).withBase ? (window as any).withBase(p) : p;
+
     const codeInput = document.getElementById('room-code') as HTMLInputElement;
     const nameInput = document.getElementById('display-name') as HTMLInputElement;
+    const autofillBadge = document.getElementById('autofill-badge') as HTMLSpanElement | null;
     const joinBtn = document.getElementById('join-btn') as HTMLButtonElement;
     const errorAlert = document.getElementById('error-alert') as HTMLDivElement;
     const errorMsg = document.getElementById('error-msg') as HTMLSpanElement;
@@ -108,14 +131,34 @@ const defaultName = user?.fullname || '';
       errorAlert.classList.add('hidden');
     }
 
-    // Normalize code input: uppercase, max 6
+    // Safeguard: if SSR didn't fill name (e.g. client-only Supabase session), populate from active auth user
+    if (!nameInput.value.trim()) {
+      supabase.auth.getUser().then(({ data }) => {
+        const u = data?.user;
+        if (!u || nameInput.value.trim()) return;
+        const metaName =
+          (u.user_metadata?.fullname as string | undefined)?.trim() ||
+          (u.user_metadata?.full_name as string | undefined)?.trim() ||
+          u.email?.split('@')[0]?.trim() ||
+          '';
+        if (metaName) {
+          nameInput.value = metaName;
+          if (autofillBadge) {
+            autofillBadge.classList.remove('hidden');
+            autofillBadge.classList.add('inline-flex');
+          }
+        }
+      }).catch(() => {});
+    }
+
+    // Normalize code input: digits only, max 4
     codeInput.addEventListener('input', () => {
       codeInput.value = codeInput.value.replace(/[^0-9]/g, '').slice(0, 4);
       hideError();
       roomPreview.classList.add('hidden');
     });
 
-    // Auto-check room when code is 4 chars
+    // Auto-check room when code is 4 digits
     let checkTimeout: ReturnType<typeof setTimeout>;
     codeInput.addEventListener('input', () => {
       clearTimeout(checkTimeout);
@@ -128,18 +171,18 @@ const defaultName = user?.fullname || '';
       const code = codeInput.value.trim();
       if (code.length !== 4) return;
       try {
-        const res = await fetch((window.withBase || ((p: string) => p))(`/api/rooms/${code}`));
+        const res = await fetch(withBase(`/api/rooms/${code}`));
         const data = await res.json();
         if (res.ok && data.room) {
-          roomExamTitle.textContent = data.room.exam_title || 'De thi';
-          roomDuration.textContent = `Thoi gian: ${data.room.exam_duration ?? 90} phut`;
+          roomExamTitle.textContent = data.room.exam_title || 'Đề thi';
+          roomDuration.textContent = `Thời gian: ${data.room.exam_duration ?? 90} phút`;
           roomPreview.classList.remove('hidden');
           hideError();
         } else {
           roomPreview.classList.add('hidden');
-          if (res.status === 404) showError('Phong thi khong ton tai. Kiem tra lai ma phong.');
-          else if (res.status === 410) showError('Phong thi da ket thuc.');
-          else showError(data.error || 'Loi kiem tra phong');
+          if (res.status === 404) showError('Phòng thi không tồn tại. Vui lòng kiểm tra lại mã phòng.');
+          else if (res.status === 410) showError('Phòng thi đã kết thúc.');
+          else showError(data.error || 'Lỗi kiểm tra phòng thi.');
         }
       } catch (_) {}
     }
@@ -149,21 +192,21 @@ const defaultName = user?.fullname || '';
       const code = codeInput.value.trim();
       const displayName = nameInput.value.trim();
 
-      if (!code || code.length !== 4) { showError('Nhap du 4 so ma phong'); return; }
-      if (!displayName) { showError('Nhap ten cua ban'); return; }
+      if (!code || code.length !== 4) { showError('Vui lòng nhập đủ 4 số mã phòng.'); return; }
+      if (!displayName) { showError('Vui lòng nhập tên học sinh.'); return; }
 
       joinBtn.disabled = true;
-      joinBtn.innerHTML = '<svg class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg> Dang vao...';
+      joinBtn.innerHTML = '<svg class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg> Đang vào phòng...';
 
       try {
-        const res = await fetch((window.withBase || ((p: string) => p))(`/api/rooms/${code}/join`), {
+        const res = await fetch(withBase(`/api/rooms/${code}/join`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ displayName }),
         });
         const data = await res.json();
         if (!res.ok) {
-          showError(data.error || 'Khong the vao phong');
+          showError(data.error || 'Không thể vào phòng thi.');
           return;
         }
         // Save participant session per room code (prevents cross-room leakage)
@@ -171,12 +214,12 @@ const defaultName = user?.fullname || '';
         sessionStorage.setItem('room_participant', JSON.stringify(data.participant));
         sessionStorage.setItem('room_info', JSON.stringify(data.room));
         // Navigate to exam room page
-        window.location.href = (window.withBase || ((p: string) => p))(`/thi-online/${code}`);
+        window.location.href = withBase(`/thi-online/${code}`);
       } catch (e: any) {
-        showError(e.message || 'Loi ket noi');
+        showError(e.message || 'Lỗi kết nối. Vui lòng thử lại.');
       } finally {
         joinBtn.disabled = false;
-        joinBtn.innerHTML = '<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg> Vao phong thi';
+        joinBtn.innerHTML = '<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg> Vào phòng thi';
       }
     });
 

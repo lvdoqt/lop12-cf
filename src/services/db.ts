@@ -1,5 +1,5 @@
 import { isMockModeForEnv, supabase, createAdminSupabase, createServerSupabase } from '../lib/supabase';
-import { buildShuffledExam, calculateEffectiveQuestionCount, canStudentViewDetailedAnswers } from '../lib/exam';
+import { buildShuffledExam, calculateEffectiveQuestionCount, canStudentViewDetailedAnswers, getEffectiveExamScoring } from '../lib/exam';
 import { mulberry32, uuidToSeed } from '../lib/random';
 import { isDynamicQuestion, instantiateDynamicTemplate } from '../lib/dynamic-quiz';
 import { extractMentionedNames as extractMentionNames } from '../lib/forum-security';
@@ -6336,9 +6336,57 @@ export const roomStore = {
     return updated;
   },
 
+  async deleteRoom(roomId: string): Promise<{ deleted: boolean; code?: string }> {
+    if (isInMockMode()) {
+      const target = _examRooms.find(r => r.id === roomId);
+      if (!target) return { deleted: false };
+      _examRooms = _examRooms.filter(r => r.id !== roomId);
+      _roomParticipants = _roomParticipants.filter(p => p.room_id !== roomId);
+      const marker = `[ROOM:${target.code.toUpperCase()}]`;
+      mockClassAssignments = mockClassAssignments.filter(a => !String(a.note || '').includes(marker));
+      return { deleted: true, code: target.code };
+    }
+
+    const client = adminClient();
+    if (!client) throw new Error('[roomStore.deleteRoom] Admin client unavailable.');
+
+    const { data: existing } = await client
+      .from('exam_rooms')
+      .select('id, code')
+      .eq('id', roomId)
+      .maybeSingle();
+    if (!existing) return { deleted: false };
+
+    const code = String((existing as any).code || '').toUpperCase();
+    const { error } = await client.from('exam_rooms').delete().eq('id', roomId);
+    if (error) {
+      console.error('[roomStore.deleteRoom] error:', error);
+      throw error;
+    }
+
+    _roomByIdCache.delete(roomId);
+    if (code) _roomByCodeCache.delete(code);
+    _roomParticipantsCache.delete(roomId);
+
+    // Best-effort cleanup of linked [ROOM:CODE] assignment notification rows
+    if (code) {
+      try {
+        await client
+          .from('class_assignments')
+          .delete()
+          .eq('type', 'exam')
+          .ilike('note', `%[ROOM:${code}]%`);
+      } catch (cleanupErr) {
+        console.warn('[roomStore.deleteRoom] assignment cleanup warning:', cleanupErr);
+      }
+    }
+
+    return { deleted: true, code };
+  },
+
   async getActiveRoomsForStudent(
     userId: string
-  ): Promise<Array<ExamRoom & { class_name?: string | null; alreadySubmitted?: boolean }>> {
+  ): Promise<Array<ExamRoom & { class_name?: string | null; alreadySubmitted?: boolean; myScore?: number | null }>> {
     if (!userId) return [];
 
     const roomTagRegex = /\[ROOM:([A-Z0-9]{4,10})\]/i;
@@ -6363,13 +6411,14 @@ export const roomStore = {
       );
       return active
         .map(r => {
-          const submitted = _roomParticipants.some(
+          const submittedP = _roomParticipants.find(
             p => p.room_id === r.id && p.user_id === userId && p.submitted_at !== null
           );
           return {
             ...r,
             class_name: r.class_name || (r.class_id ? classNameMap.get(r.class_id) : null) || tagCodes.get(r.code.toUpperCase()) || null,
-            alreadySubmitted: submitted,
+            alreadySubmitted: Boolean(submittedP),
+            myScore: submittedP?.score ?? null,
           };
         })
         .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -6396,7 +6445,7 @@ export const roomStore = {
       (classRows || []).map((c: any) => [c.id, c.name])
     );
 
-    const roomMap = new Map<string, ExamRoom & { class_name?: string | null; alreadySubmitted?: boolean }>();
+    const roomMap = new Map<string, ExamRoom & { class_name?: string | null; alreadySubmitted?: boolean; myScore?: number | null }>();
 
     if (!directRoomsRes.error && directRoomsRes.data) {
       for (const row of directRoomsRes.data as ExamRoom[]) {
@@ -6445,24 +6494,202 @@ export const roomStore = {
     const rooms = [...roomMap.values()];
     if (rooms.length === 0) return [];
 
-    // Check which rooms this student has already submitted
+    // Check which rooms this student has already submitted (and grab their score)
     const roomIds = rooms.map(r => r.id);
-    const submittedRoomIds = new Set<string>();
+    const submittedScoreByRoomId = new Map<string, number | null>();
     const { data: partRows, error: partErr } = await client
       .from('room_participants')
-      .select('room_id, submitted_at')
+      .select('room_id, submitted_at, score')
       .in('room_id', roomIds)
       .eq('user_id', userId)
       .not('submitted_at', 'is', null);
     if (!partErr && partRows) {
-      for (const p of partRows as Array<{ room_id: string }>) {
-        submittedRoomIds.add(p.room_id);
+      for (const p of partRows as Array<{ room_id: string; score: any }>) {
+        const num = p.score === null || p.score === undefined || p.score === '' ? null : Number(p.score);
+        submittedScoreByRoomId.set(p.room_id, num !== null && !Number.isNaN(num) ? num : null);
       }
     }
 
     return rooms
-      .map(r => ({ ...r, alreadySubmitted: submittedRoomIds.has(r.id) }))
+      .map(r => ({
+        ...r,
+        alreadySubmitted: submittedScoreByRoomId.has(r.id),
+        myScore: submittedScoreByRoomId.get(r.id) ?? null,
+      }))
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  },
+
+  async getStudentRoomHistory(
+    userId: string,
+    displayNameFallback?: string | null
+  ): Promise<Array<{
+    participant_id: string;
+    room_id: string;
+    room_code: string;
+    exam_id: string;
+    exam_title: string;
+    class_name: string | null;
+    room_status: 'waiting' | 'active' | 'closed';
+    score: number | null;
+    max_score: number;
+    answered_count: number;
+    total_questions: number;
+    joined_at: string;
+    submitted_at: string | null;
+  }>> {
+    if (!userId) return [];
+
+    const roomTagRegex = /\[ROOM:([A-Z0-9]{4,10})\]/i;
+
+    if (isInMockMode()) {
+      const nameNorm = (displayNameFallback || '').trim().toLowerCase();
+      const parts = _roomParticipants
+        .filter(p => p.submitted_at !== null && (
+          p.user_id === userId ||
+          (!p.user_id && nameNorm && p.display_name.trim().toLowerCase() === nameNorm)
+        ))
+        .sort((a, b) => new Date(b.submitted_at || b.joined_at).getTime() - new Date(a.submitted_at || a.joined_at).getTime())
+        .slice(0, 30);
+
+      return parts.map(p => {
+        const room = _examRooms.find(r => r.id === p.room_id);
+        const exam = room ? mockExams.find(e => e.id === room.exam_id) : undefined;
+        const maxScore = exam ? getEffectiveExamScoring({ ...exam, subject: mockSubjects.find(s => s.id === exam.subject_id) }).maxScore : 10;
+        return {
+          participant_id: p.id,
+          room_id: p.room_id,
+          room_code: room?.code || '—',
+          exam_id: room?.exam_id || '',
+          exam_title: room?.exam_title || exam?.title || 'Phòng thi trực tuyến',
+          class_name: room?.class_name || null,
+          room_status: room?.status || 'closed',
+          score: p.score,
+          max_score: maxScore,
+          answered_count: p.answered_count,
+          total_questions: p.total_questions,
+          joined_at: p.joined_at,
+          submitted_at: p.submitted_at,
+        };
+      });
+    }
+
+    const client = adminClient();
+    if (!client) return [];
+
+    let partRows: any[] = [];
+    const primaryRes = await client
+      .from('room_participants')
+      .select('*')
+      .eq('user_id', userId)
+      .not('submitted_at', 'is', null)
+      .order('submitted_at', { ascending: false })
+      .limit(30);
+
+    if (!primaryRes.error && primaryRes.data) {
+      partRows = primaryRes.data;
+    }
+
+    // Fallback when user_id column doesn't exist yet OR rows were submitted before linking user_id
+    if ((primaryRes.error && isMissingColumnDbError(primaryRes.error)) || partRows.length === 0) {
+      const cleanName = (displayNameFallback || '').trim();
+      if (cleanName) {
+        const { data: memberRows } = await client
+          .from('class_members')
+          .select('class_id')
+          .eq('user_id', userId);
+        const classIds = (memberRows || []).map((r: any) => r.class_id).filter(Boolean);
+
+        if (classIds.length > 0) {
+          const [assignRes, directRes] = await Promise.all([
+            client.from('class_assignments').select('note').in('class_id', classIds).eq('type', 'exam'),
+            client.from('exam_rooms').select('id').in('class_id', classIds),
+          ]);
+
+          const candidateRoomIds = new Set<string>();
+          if (!directRes.error && directRes.data) {
+            for (const r of directRes.data as Array<{ id: string }>) {
+              candidateRoomIds.add(r.id);
+            }
+          }
+          const codes: string[] = [];
+          if (!assignRes.error && assignRes.data) {
+            for (const a of assignRes.data as Array<{ note: string }>) {
+              const m = String(a.note || '').match(roomTagRegex);
+              if (m) codes.push(m[1].toUpperCase());
+            }
+          }
+          if (codes.length > 0) {
+            const { data: codeRooms } = await client.from('exam_rooms').select('id').in('code', [...new Set(codes)]);
+            for (const r of (codeRooms || []) as Array<{ id: string }>) {
+              candidateRoomIds.add(r.id);
+            }
+          }
+
+          if (candidateRoomIds.size > 0) {
+            const { data: fallbackParts } = await client
+              .from('room_participants')
+              .select('*')
+              .in('room_id', [...candidateRoomIds])
+              .ilike('display_name', cleanName)
+              .not('submitted_at', 'is', null)
+              .order('submitted_at', { ascending: false })
+              .limit(30);
+            if (fallbackParts && fallbackParts.length > 0) {
+              const seenIds = new Set(partRows.map(p => p.id));
+              for (const fp of fallbackParts) {
+                if (!seenIds.has(fp.id)) partRows.push(fp);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (partRows.length === 0) return [];
+
+    const roomIds = [...new Set(partRows.map(p => p.room_id).filter(Boolean))];
+    const { data: roomsData } = await client.from('exam_rooms').select('*').in('id', roomIds);
+    const roomById = new Map<string, ExamRoom>(
+      ((roomsData || []) as ExamRoom[]).map(r => [r.id, r])
+    );
+
+    const examIds = [...new Set([...roomById.values()].map(r => r.exam_id).filter(Boolean))];
+    const examById = new Map<string, any>();
+    if (examIds.length > 0) {
+      const { data: examsData } = await client
+        .from('exams')
+        .select('id, title, exam_type, settings, subject:subjects(name, slug)')
+        .in('id', examIds);
+      for (const ex of examsData || []) {
+        examById.set((ex as any).id, ex);
+      }
+    }
+
+    return partRows
+      .map(p => {
+        const normalized = normalizeRoomParticipant(p);
+        const room = roomById.get(normalized.room_id);
+        if (!room) return null;
+        const exam = examById.get(room.exam_id);
+        const maxScore = exam ? getEffectiveExamScoring(exam).maxScore : 10;
+        return {
+          participant_id: normalized.id,
+          room_id: normalized.room_id,
+          room_code: room.code,
+          exam_id: room.exam_id,
+          exam_title: room.exam_title || exam?.title || 'Phòng thi trực tuyến',
+          class_name: room.class_name || null,
+          room_status: room.status,
+          score: normalized.score,
+          max_score: maxScore,
+          answered_count: normalized.answered_count,
+          total_questions: normalized.total_questions,
+          joined_at: normalized.joined_at,
+          submitted_at: normalized.submitted_at,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => new Date(b.submitted_at || b.joined_at).getTime() - new Date(a.submitted_at || a.joined_at).getTime());
   },
 };
 
