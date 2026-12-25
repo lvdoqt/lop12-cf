@@ -165,10 +165,13 @@ const Roman = (n: number) =>
   ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"][n - 1] || String(n);
 
 // 1. Calculate time spent
-const timeSpentMs = attempt.finished_at
-  ? new Date(attempt.finished_at).getTime() -
-    new Date(attempt.started_at).getTime()
-  : 0;
+const timeSpentMs = Math.max(
+  0,
+  attempt.finished_at
+    ? new Date(attempt.finished_at).getTime() -
+        new Date(attempt.started_at).getTime()
+    : 0,
+);
 const timeSpentMin = Math.floor(timeSpentMs / (60 * 1000));
 const timeSpentSec = Math.floor((timeSpentMs % (60 * 1000)) / 1000);
 const timeSpentStr =
@@ -457,11 +460,16 @@ const certDateStr = certDateObj.toLocaleDateString('vi-VN', {
   year: 'numeric',
 });
 const certMetaParts = [
-  `Xác nhận lúc ${certTimeStr} ${certDateStr}`,
-  attempt.student_class ? attempt.student_class : null,
-  attempt.student_sbd ? `SBD ${attempt.student_sbd}` : null,
-  isPracticeResult ? 'Luyện tập' : `Mã kết quả #${String(attempt.id).slice(0, 8)}`,
-].filter(Boolean);
+  `Nộp bài lúc ${certTimeStr} ${certDateStr}`,
+  `Làm bài: ${timeSpentMin} phút; ${timeSpentSec} giây`,
+];
+let certTeacherName = 'LỚP 12 LMS';
+if (exam.created_by) {
+  const creatorNames = await db.getUserNamesByIds([exam.created_by]);
+  if (creatorNames[exam.created_by]) {
+    certTeacherName = creatorNames[exam.created_by];
+  }
+}
 const certDisplayScore = isVsat ? rawScore : score;
 const certDisplayMax = isVsat ? 150 : maxScaleScore;
 ---
@@ -604,7 +612,7 @@ const certDisplayMax = isVsat ? 150 : maxScaleScore;
             {certMetaParts.join(' · ')}
           </span>
           <span class="text-sm font-black tracking-wider text-[#1e5aa8] uppercase">
-            LỚP 12 LMS
+            {certTeacherName}
           </span>
         </div>
       </div>

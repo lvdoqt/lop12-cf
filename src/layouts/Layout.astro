@@ -265,8 +265,8 @@ const adsEnabled = showAds && !noindex && !!ADSENSE_CLIENT && allowAdsense(Astro
         )}
         
         <main class={examMode
-          ? 'flex-grow px-2.5 py-2 md:p-8 mt-0 md:mt-16 max-w-7xl w-full mx-auto'
-          : 'flex-grow p-4 md:p-8 mt-16 max-w-7xl w-full mx-auto'
+          ? 'flex-grow min-w-0 px-2.5 py-2 md:p-8 mt-0 md:mt-16 max-w-7xl w-full mx-auto'
+          : 'flex-grow min-w-0 p-4 md:p-8 mt-16 max-w-7xl w-full mx-auto'
         }>
           <slot />
         </main>

@@ -27,6 +27,7 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [recentEvents, setRecentEvents] = useState<{ id: string; text: string; time: string; type: 'join' | 'submit' | 'progress' }[]>([]);
@@ -251,15 +252,18 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
 
   function exportCSV() {
     const headers = ['STT', 'Họ và tên', 'Trạng thái', 'Số câu đã làm', 'Tổng số câu', 'Điểm số', 'Thời gian nộp'];
-    const rows = participants.map((p, idx) => [
-      idx + 1,
-      `"${p.display_name.replace(/"/g, '""')}"`,
-      p.submitted_at ? 'Đã nộp bài' : 'Đang làm bài',
-      p.answered_count,
-      p.total_questions,
-      p.score !== null ? p.score.toFixed(2) : '',
-      p.submitted_at ? formatTime(p.submitted_at) : '',
-    ]);
+    const rows = participants.map((p, idx) => {
+      const s = p.score !== null && p.score !== undefined && !Number.isNaN(Number(p.score)) ? Number(p.score) : null;
+      return [
+        idx + 1,
+        `"${p.display_name.replace(/"/g, '""')}"`,
+        p.submitted_at ? 'Đã nộp bài' : 'Đang làm bài',
+        p.answered_count,
+        p.total_questions,
+        s !== null ? s.toFixed(2) : '',
+        p.submitted_at ? formatTime(p.submitted_at) : '',
+      ];
+    });
 
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -276,7 +280,13 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
   const submittedList = useMemo(() => participants.filter(p => p.submitted_at !== null), [participants]);
   const doingList = useMemo(() => participants.filter(p => p.submitted_at === null), [participants]);
 
-  const scores = useMemo(() => submittedList.map(p => p.score).filter((s): s is number => typeof s === 'number'), [submittedList]);
+  const scores = useMemo(
+    () =>
+      submittedList
+        .map(p => (p.score !== null && p.score !== undefined ? Number(p.score) : NaN))
+        .filter((s): s is number => !Number.isNaN(s)),
+    [submittedList]
+  );
 
   const avgScore = useMemo(() => {
     if (scores.length === 0) return null;
@@ -384,15 +394,39 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
             <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight">
               {room.exam_title || 'Phòng thi trực tuyến'}
             </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-3">
+            <p className="text-sm text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-3">
               <span>Thời gian làm bài: <strong className="text-slate-700 dark:text-slate-200">{room.exam_duration ?? 90} phút</strong></span>
               <span>•</span>
               <span>Tạo lúc: <strong className="text-slate-700 dark:text-slate-200">{formatTime(room.created_at)}</strong></span>
+              {room.class_name && (
+                <>
+                  <span>•</span>
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 text-xs font-bold">
+                    🏫 Lớp {room.class_name}
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
-          {/* Room Code Card (Prominent for Projector / Screen sharing) */}
-          <div className="flex flex-col sm:flex-row items-center gap-3 bg-gradient-to-br from-emerald-500/10 via-teal-500/5 to-cyan-500/10 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-500/20 dark:border-emerald-500/30 rounded-2xl p-4">
+          {/* Room Code + QR Card (Prominent for Projector / Screen sharing) */}
+          <div className="flex flex-col sm:flex-row items-center gap-4 bg-gradient-to-br from-emerald-500/10 via-teal-500/5 to-cyan-500/10 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-500/20 dark:border-emerald-500/30 rounded-2xl p-4">
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="p-1.5 bg-white rounded-xl border-2 border-emerald-400 shadow-sm hover:scale-105 transition shrink-0"
+              title="Phóng to mã QR"
+            >
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}${withBase(`/thi-online?code=${room.code}`)}`
+                    : withBase(`/thi-online?code=${room.code}`)
+                )}`}
+                alt={`QR phòng thi ${room.code}`}
+                className="w-20 h-20 object-contain"
+              />
+            </button>
             <div className="text-center sm:text-left">
               <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block">
                 Mã tham gia
@@ -419,6 +453,12 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                 </svg>
                 {copiedLink ? 'Đã chép' : 'Sao link'}
+              </button>
+              <button
+                onClick={() => setShowQrModal(true)}
+                className="px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 shadow-sm transition"
+              >
+                Phóng to QR
               </button>
             </div>
           </div>
@@ -775,19 +815,19 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-right font-black text-base tabular-nums">
-                        {p.score !== null ? (
+                        {p.score !== null && p.score !== undefined && !Number.isNaN(Number(p.score)) ? (
                           <span
                             className={
-                              p.score >= 8.0
+                              Number(p.score) >= 8.0
                                 ? 'text-emerald-600 dark:text-emerald-400'
-                                : p.score >= 6.5
+                                : Number(p.score) >= 6.5
                                 ? 'text-blue-600 dark:text-blue-400'
-                                : p.score >= 5.0
+                                : Number(p.score) >= 5.0
                                 ? 'text-amber-600 dark:text-amber-400'
                                 : 'text-rose-600 dark:text-rose-400'
                             }
                           >
-                            {p.score.toFixed(2)}
+                            {Number(p.score).toFixed(2)}
                           </span>
                         ) : (
                           <span className="text-slate-300 dark:text-slate-600">—</span>
@@ -804,6 +844,56 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
           </div>
         )}
       </div>
+
+      {/* Fullscreen QR Modal */}
+      {showQrModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowQrModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 max-w-md w-full text-center shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Quét mã QR vào phòng thi</h3>
+              <button
+                onClick={() => setShowQrModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="inline-block p-4 bg-white rounded-2xl border-4 border-emerald-500 shadow-lg">
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(
+                  `${window.location.origin}${withBase(`/thi-online?code=${room.code}`)}`
+                )}`}
+                alt={`QR phòng thi ${room.code}`}
+                className="w-64 h-64 sm:w-72 sm:h-72 object-contain"
+              />
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Mã phòng thi</p>
+              <p className="text-5xl font-black font-mono tracking-[0.25em] text-emerald-600 dark:text-emerald-400 mt-1">
+                {room.code}
+              </p>
+              {room.class_name && (
+                <p className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mt-1">Lớp {room.class_name}</p>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 break-all">
+              {typeof window !== 'undefined' ? `${window.location.origin}${withBase(`/thi-online?code=${room.code}`)}` : ''}
+            </p>
+            <button
+              onClick={handleCopyLink}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition"
+            >
+              {copiedLink ? '✓ Đã sao chép link' : 'Sao chép đường dẫn tham gia'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

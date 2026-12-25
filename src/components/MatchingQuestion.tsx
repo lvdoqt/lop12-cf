@@ -111,7 +111,7 @@ export default function MatchingQuestion({ question, index, selected = {}, onAns
           <p className="text-xs font-bold uppercase text-slate-500 dark:text-slate-400">Nội dung cần ghép</p>
           {prompts.map((item: any, i: number) => <div className="grid grid-cols-[2rem_1fr_5rem] items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 p-3" key={i}>
             <b className="text-cyan-700 dark:text-cyan-400">{i + 1}.</b>
-            <MathContent as="span" inline className="text-sm text-slate-700 dark:text-slate-200" text={item.question || item.content} />
+            <MathContent as="span" inline className="exam-rich-content min-w-0 text-sm text-slate-700 dark:text-slate-200" text={item.question || item.content} />
             <select disabled={mode === 'review'} aria-label={`Đáp án ý ${i + 1}`} value={selected[String(i)] || ''} onChange={e => onAnswer?.(question.id, i, e.target.value)} className="rounded-lg border border-cyan-300 dark:border-cyan-700 bg-white dark:bg-slate-800 px-2 py-2 text-sm font-bold text-cyan-800 dark:text-cyan-200 outline-none focus:ring-2 focus:ring-cyan-300 disabled:opacity-100">
               <option value="">—</option>
               {options.map((opt: any, oi: number) => <option value={opt.key || String.fromCharCode(65 + oi)} key={oi}>{opt.key || String.fromCharCode(65 + oi)}</option>)}
@@ -123,7 +123,7 @@ export default function MatchingQuestion({ question, index, selected = {}, onAns
           <p className="text-xs font-bold uppercase text-slate-500 dark:text-slate-400">Phương án trả lời</p>
           {options.map((opt: any, i: number) => <div className="flex gap-3 rounded-lg bg-white dark:bg-slate-900 p-3 text-sm text-slate-800 dark:text-slate-200 shadow-sm border border-transparent dark:border-slate-700/60" key={i}>
             <b className="text-cyan-700 dark:text-cyan-400">{opt.key || String.fromCharCode(65 + i)}.</b>
-            <MathContent as="span" inline className="" text={opt.content || opt.text} />
+            <MathContent as="span" inline className="exam-rich-content min-w-0 flex-1" text={opt.content || opt.text} />
           </div>)}
         </div>
       </div>

@@ -98,10 +98,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
     )) ||
     (method === 'POST' && (
       /^\/api\/forum\/threads\/[^/]+\/view$/.test(path) ||
-      /^\/api\/polls\/[^/]+\/vote$/.test(path) ||
-      /^\/api\/rooms\/[^/]+\/join$/.test(path)
-    )) ||
-    ((method === 'PATCH' || method === 'POST') && /^\/api\/rooms\/[^/]+\/progress$/.test(path));
+      /^\/api\/polls\/[^/]+\/vote$/.test(path)
+    ));
 
   const mockUserId = !isPublicNoAuthApi && allowMock ? context.cookies.get('mock-user-id')?.value : undefined;
   if (mockUserId) {

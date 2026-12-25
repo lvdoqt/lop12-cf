@@ -11,16 +11,17 @@ if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
   return Astro.redirect(withBase('/dashboard'));
 }
 
-// Load exams and existing rooms for this teacher in parallel
-const [exams, teacherRooms] = await Promise.all([
+// Load exams, existing rooms, and teacher classes in parallel
+const [exams, teacherRooms, teacherClasses] = await Promise.all([
   db.getExams(undefined, user.id),
   roomStore.getTeacherRooms(user.id),
+  db.getClasses(user.role === 'admin' ? undefined : user.id),
 ]);
 // Also get all exams if teacher has no exams yet
 const allExams = exams.length > 0 ? exams : await db.getExams();
 ---
 
-<Layout title="Phong thi ao - Giao vien">
+<Layout title="Phòng thi ảo - Giáo viên">
   <div class="space-y-6">
     <!-- Header -->
     <div class="flex items-center justify-between">
@@ -37,23 +38,23 @@ const allExams = exams.length > 0 ? exams : await db.getExams();
                 <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
               </svg>
             </span>
-            Phong thi ao
+            Phòng thi ảo
           </h1>
         </div>
         <p class="text-sm text-gray-500 dark:text-slate-400 mt-1 ml-8">
-          Tao phong thi voi ma phong, hoc sinh tham gia va lam bai real-time.
+          Tạo phòng thi kèm mã QR, chọn lớp để giao bài và thông báo trực tiếp đến học sinh.
         </p>
       </div>
     </div>
 
     <!-- How it works banner -->
     <div class="bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/20 dark:to-teal-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-2xl p-5">
-      <h2 class="font-semibold text-emerald-900 dark:text-emerald-300 mb-3 text-sm uppercase tracking-wide">Cach hoat dong</h2>
+      <h2 class="font-semibold text-emerald-900 dark:text-emerald-300 mb-3 text-sm uppercase tracking-wide">Cách hoạt động</h2>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {[
-          { step: '1', icon: 'M12 4v16m8-8H4', title: 'Mo phong', desc: 'Chon de thi, nhan Mo phong de tao ma phong 4 so ngau nhien' },
-          { step: '2', icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z', title: 'Hoc sinh vao', desc: `Hoc sinh truy cap ${withBase('/thi-online')}, nhap ma phong va bat dau lam bai` },
-          { step: '3', icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z', title: 'Theo doi & Ket qua', desc: 'Xem tien do tung hoc sinh real-time, bang diem sau khi ket thuc' },
+          { step: '1', title: 'Mở phòng & Giao lớp', desc: 'Chọn đề thi và lớp học (tùy chọn), hệ thống tự tạo mã phòng 4 số và mã QR quét nhanh.' },
+          { step: '2', title: 'Quét QR / Thông báo', desc: `Học sinh quét mã QR, hoặc nhận thông báo trên Dashboard & chuông để vào ${withBase('/thi-online')}.` },
+          { step: '3', title: 'Theo dõi & Xuất điểm', desc: 'Xem tiến độ làm bài real-time, chấm điểm chính xác và xuất CSV bảng điểm bất cứ lúc nào.' },
         ].map(s => (
           <div class="flex gap-3">
             <div class="w-7 h-7 rounded-full bg-emerald-500 text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">{s.step}</div>
@@ -71,6 +72,13 @@ const allExams = exams.length > 0 ? exams : await db.getExams();
       client:load
       exams={allExams.map(e => ({ id: e.id, title: e.title, duration: e.duration, subject: e.subject }))}
       teacherRooms={teacherRooms}
+      classes={teacherClasses.map(c => ({
+        id: c.id,
+        name: c.name,
+        grade: c.grade,
+        subject: c.subject,
+        memberCount: c.memberCount ?? 0,
+      }))}
     />
   </div>
 </Layout>

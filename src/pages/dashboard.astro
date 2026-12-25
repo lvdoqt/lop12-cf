@@ -3,7 +3,7 @@ import Layout from '../layouts/Layout.astro';
 import DashboardCard from '../components/DashboardCard.astro';
 import ChartComponent from '../components/ChartComponent.astro';
 import { getCollection } from 'astro:content';
-import { db } from '../services/db';
+import { db, roomStore } from '../services/db';
 import { getEffectiveExamScoring } from '../lib/exam';
 import {
   STUDY_COMBOS,
@@ -34,6 +34,7 @@ const [
   myCourses,
   activityDates,
   wrongAnswersPreview,
+  activeExamRooms,
 ] = await Promise.all([
   getCollection('lessons'),
   db.countExams(),
@@ -45,6 +46,7 @@ const [
   isTeacher ? db.getCourses({ createdBy: user.id }) : Promise.resolve([]),
   !isTeacher ? db.getUserActivityDates(user.id, 90) : Promise.resolve([]),
   !isTeacher ? db.getStudentWrongAnswers(user.id, 60) : Promise.resolve([]),
+  !isTeacher ? roomStore.getActiveRoomsForStudent(user.id) : Promise.resolve([]),
 ]);
 
 const studyGoal = !isTeacher ? parseStudyGoalCookie(Astro.cookies.get(STUDY_GOAL_COOKIE)?.value) : null;
@@ -405,6 +407,49 @@ if (isTeacher) {
               );
             })}
           </div>
+        </div>
+      </div>
+    )}
+
+    <!-- Phòng thi trực tuyến đang mở (Student only) -->
+    {!isTeacher && activeExamRooms.length > 0 && (
+      <div class="space-y-3">
+        <h2 class="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+          Phòng thi trực tuyến đang mở
+          <span class="ml-1 text-xs px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+            {activeExamRooms.length}
+          </span>
+        </h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {activeExamRooms.map(room => (
+            <a
+              href={`/thi-online?code=${room.code}`}
+              class="flex items-center gap-4 p-4 bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/30 dark:to-teal-950/20 border border-emerald-200 dark:border-emerald-800/50 rounded-2xl shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all group"
+            >
+              <div class="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white font-mono font-black text-sm flex items-center justify-center shrink-0 shadow-sm">
+                {room.code}
+              </div>
+              <div class="flex-1 min-w-0">
+                <p class="font-bold text-emerald-950 dark:text-emerald-100 text-sm truncate">
+                  {room.exam_title || 'Phòng thi trực tuyến'}
+                </p>
+                <p class="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  {room.class_name ? `Lớp ${room.class_name} · ` : ''}
+                  {room.exam_duration ?? 90} phút · {room.status === 'active' ? 'Đang thi' : 'Đang chờ vào'}
+                </p>
+              </div>
+              {room.alreadySubmitted ? (
+                <span class="px-2.5 py-1 rounded-xl text-xs font-bold bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 shrink-0">
+                  ✓ Đã nộp
+                </span>
+              ) : (
+                <span class="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 group-hover:bg-emerald-700 text-white transition shrink-0">
+                  Vào phòng thi →
+                </span>
+              )}
+            </a>
+          ))}
         </div>
       </div>
     )}

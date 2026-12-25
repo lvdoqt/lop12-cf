@@ -576,3 +576,362 @@ export function sanitizeQuestionsForClient(questions: ExamQuestion[]): ExamQuest
     };
   });
 }
+
+export interface GradedAnswerDetail {
+  question_id: string;
+  question_index: number;
+  question_type: string;
+  selected_answer: any;
+  selected_label: string;
+  correct_label: string;
+  is_correct: boolean;
+  earned_score: number;
+  max_score: number;
+}
+
+export interface GradeExamResult {
+  score: number;
+  maxScore: number;
+  correctCount: number;
+  totalCount: number;
+  answeredCount: number;
+  answerDetails: GradedAnswerDetail[];
+  irtItems: Array<{ question: ExamQuestion; scoreFraction: number }>;
+}
+
+function normalizeMsqChoice(val: unknown): 'true' | 'false' | null {
+  const s = String(val ?? '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'đúng' || s === 'dung' || s === 'true' || s === 'đ' || s === 'd') return 'true';
+  if (s === 'sai' || s === 'false' || s === 's') return 'false';
+  return null;
+}
+
+/**
+ * Shared grading engine used by both /api/attempts and /api/rooms/[code]/progress.
+ * Matches Ministry of Education (THPT 2025) and V-SAT scoring rules identically.
+ */
+export function gradeExamAnswers(
+  exam: Pick<Exam, 'exam_type' | 'settings'> & { subject?: Pick<Subject, 'name' | 'slug'> | null },
+  shuffledExamQuestions: ExamQuestion[],
+  answers: Record<string, any>
+): GradeExamResult {
+  const scoringCfg = getEffectiveExamScoring(exam);
+  const isVsat = scoringCfg.isVsat;
+  const ppq = scoringCfg.pointPerQuestion;
+  const ppSa = scoringCfg.pointPerSa;
+
+  let totalScore = 0;
+  let correctCount = 0;
+  let totalCount = 0;
+  let answeredCount = 0;
+  const irtItems: Array<{ question: ExamQuestion; scoreFraction: number }> = [];
+  const answerDetails: GradedAnswerDetail[] = [];
+  const optLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  shuffledExamQuestions.forEach((q, qIdx) => {
+    const submitted = answers[q.id];
+    const questionIndex = qIdx + 1;
+
+    // Read / Listen / Cloze (read_cloze): each sub-question counts individually
+    if (q.type === 'read' || q.type === 'list' || q.type === 'read_cloze') {
+      const subs = (q.metadata && (q.metadata as any).questions) || [];
+      let correctSubs = 0;
+      let qEarned = 0;
+      const selParts: string[] = [];
+      const corrParts: string[] = [];
+      totalCount += subs.length;
+      subs.forEach((sq: any, i: number) => {
+        const sel = submitted && typeof submitted === 'object' && !Array.isArray(submitted)
+          ? (submitted as Record<string, string>)[String(i)]
+          : undefined;
+        if (sel !== undefined && String(sel).trim() !== '') {
+          answeredCount++;
+        }
+        const corr = String(sq.correct_option || '').trim().toUpperCase();
+        selParts.push(`${i + 1}:${sel ? String(sel).trim().toUpperCase() : '—'}`);
+        corrParts.push(`${i + 1}:${corr || '—'}`);
+        if (sel && String(sel).trim().toUpperCase() === corr) {
+          const pts = isVsat ? 6 : ppq;
+          totalScore += pts;
+          qEarned += pts;
+          correctSubs++;
+        }
+      });
+      correctCount += correctSubs;
+      const qMax = subs.length * (isVsat ? 6 : ppq);
+      answerDetails.push({
+        question_id: q.id,
+        question_index: questionIndex,
+        question_type: q.type,
+        selected_answer: submitted ?? null,
+        selected_label: selParts.join(', '),
+        correct_label: corrParts.join(', '),
+        is_correct: subs.length > 0 && correctSubs === subs.length,
+        earned_score: Math.round(qEarned * 100) / 100,
+        max_score: Math.round(qMax * 100) / 100,
+      });
+      irtItems.push({
+        question: q,
+        scoreFraction: subs.length > 0 ? (correctSubs / subs.length) : 0,
+      });
+      return;
+    }
+
+    // V-SAT matching: every left-side prompt maps to a letter
+    if (q.type === 'matching') {
+      const subs = (q.metadata as any)?.questions || [];
+      let correctPairs = 0;
+      let answeredPairs = 0;
+      const selParts: string[] = [];
+      const corrParts: string[] = [];
+      totalCount += 1;
+      subs.forEach((sq: any, i: number) => {
+        const sel = submitted && typeof submitted === 'object' && !Array.isArray(submitted)
+          ? String((submitted as Record<string, string>)[String(i)] || '').trim().toUpperCase()
+          : '';
+        if (sel) answeredPairs++;
+        const corr = String(sq.correct_option || '').trim().toUpperCase();
+        selParts.push(`${i + 1}:${sel || '—'}`);
+        corrParts.push(`${i + 1}:${corr || '—'}`);
+        if (sel && sel === corr) correctPairs++;
+      });
+      if (answeredPairs > 0) answeredCount += 1;
+      const allCorrect = subs.length > 0 && correctPairs === subs.length;
+      if (allCorrect) correctCount += 1;
+      const qEarned = isVsat ? correctPairs * 1.5 : (allCorrect ? ppq : 0);
+      const qMax = isVsat ? subs.length * 1.5 : ppq;
+      if (submitted && typeof submitted === 'object' && !Array.isArray(submitted)) {
+        totalScore += qEarned;
+      }
+      answerDetails.push({
+        question_id: q.id,
+        question_index: questionIndex,
+        question_type: q.type,
+        selected_answer: submitted ?? null,
+        selected_label: selParts.join(', '),
+        correct_label: corrParts.join(', '),
+        is_correct: allCorrect,
+        earned_score: Math.round(qEarned * 100) / 100,
+        max_score: Math.round(qMax * 100) / 100,
+      });
+      irtItems.push({
+        question: q,
+        scoreFraction: subs.length > 0 ? (correctPairs / subs.length) : 0,
+      });
+      return;
+    }
+
+    // V-SAT English open cloze: each blank graded independently
+    if (q.type === 'cloze_text') {
+      const blanks = (q.metadata as any)?.questions || [];
+      let correctBlanks = 0;
+      let qEarned = 0;
+      const selParts: string[] = [];
+      const corrParts: string[] = [];
+      totalCount += blanks.length;
+      blanks.forEach((blank: any, i: number) => {
+        const rawActual = submitted && typeof submitted === 'object' && !Array.isArray(submitted)
+          ? String((submitted as Record<string, string>)[String(i)] || '').trim()
+          : '';
+        if (rawActual) answeredCount++;
+        const actual = rawActual.toLowerCase();
+        const accepted = (Array.isArray(blank.accepted_answers) ? blank.accepted_answers : [blank.correct_answer])
+          .map((x: any) => String(x || '').trim().toLowerCase());
+        selParts.push(`${i + 1}:${rawActual || '—'}`);
+        corrParts.push(`${i + 1}:${String(blank.correct_answer || accepted[0] || '—')}`);
+        if (actual && accepted.includes(actual)) {
+          const pts = isVsat ? 6 : ppq;
+          totalScore += pts;
+          qEarned += pts;
+          correctBlanks++;
+        }
+      });
+      correctCount += correctBlanks;
+      const qMax = blanks.length * (isVsat ? 6 : ppq);
+      answerDetails.push({
+        question_id: q.id,
+        question_index: questionIndex,
+        question_type: q.type,
+        selected_answer: submitted ?? null,
+        selected_label: selParts.join(', '),
+        correct_label: corrParts.join(', '),
+        is_correct: blanks.length > 0 && correctBlanks === blanks.length,
+        earned_score: Math.round(qEarned * 100) / 100,
+        max_score: Math.round(qMax * 100) / 100,
+      });
+      irtItems.push({
+        question: q,
+        scoreFraction: blanks.length > 0 ? (correctBlanks / blanks.length) : 0,
+      });
+      return;
+    }
+
+    totalCount += 1;
+    const qAnswers = q.answers || [];
+    const correctAnswers = qAnswers.filter(a => a.is_correct).map(a => a.id);
+    const answerLetterById = new Map(
+      qAnswers.map((a, idx) => [a.id, optLetters[idx] || String(idx + 1)])
+    );
+    const answerIdByLetter = new Map(
+      qAnswers.map((a, idx) => [optLetters[idx] || String(idx + 1), a.id])
+    );
+    const correctLabelDefault = correctAnswers.map(id => answerLetterById.get(id) || id).join(', ');
+
+    const isEmpty =
+      submitted === undefined ||
+      submitted === null ||
+      submitted === '' ||
+      (Array.isArray(submitted) && submitted.length === 0) ||
+      (typeof submitted === 'object' && !Array.isArray(submitted) && Object.keys(submitted).length === 0);
+
+    if (isEmpty) {
+      const qMax = q.type === 'tl' ? 0 : q.type === 'msq' ? (isVsat ? 6 : 1) : q.type === 'sa' ? (isVsat ? 6 : ppSa) : (isVsat ? 6 : ppq);
+      answerDetails.push({
+        question_id: q.id,
+        question_index: questionIndex,
+        question_type: q.type,
+        selected_answer: null,
+        selected_label: 'Bỏ trống',
+        correct_label: q.type === 'sa' ? String(q.answer || '') : q.type === 'msq'
+          ? qAnswers.map((a, idx) => `${String.fromCharCode(97 + idx)}:${a.is_correct ? 'Đúng' : 'Sai'}`).join(', ')
+          : correctLabelDefault,
+        is_correct: false,
+        earned_score: 0,
+        max_score: qMax,
+      });
+      irtItems.push({ question: q, scoreFraction: 0 });
+      return;
+    }
+
+    // Count as answered (for msq, only if at least one sub-item has a valid choice)
+    if (q.type === 'msq') {
+      const hasAnyMsq = typeof submitted === 'object' && submitted !== null &&
+        qAnswers.some(a => normalizeMsqChoice((submitted as any)[a.id]) !== null);
+      if (hasAnyMsq) answeredCount += 1;
+    } else if (typeof submitted === 'string') {
+      if (submitted.trim() !== '') answeredCount += 1;
+    } else {
+      answeredCount += 1;
+    }
+
+    let isCorrect = false;
+    let qEarned = 0;
+    let qMax = isVsat ? 6 : ppq;
+    let selectedLabel = '';
+    let correctLabel = correctLabelDefault;
+
+    const resolveSelectedId = (rawVal: unknown): string => {
+      const s = String(rawVal ?? '').trim();
+      if (!s) return '';
+      if (answerLetterById.has(s)) return s;
+      // Fallback: client sent a bare option letter like 'A', 'B', ...
+      const upper = s.replace(/\.$/, '').toUpperCase();
+      if (answerIdByLetter.has(upper)) return answerIdByLetter.get(upper)!;
+      return s;
+    };
+
+    if (!q.type || q.type === 'mcq' || q.type === 'single_choice' || q.type === 'true_false' || q.type === 'ordering') {
+      const rawSelected = typeof submitted === 'string' ? submitted : (Array.isArray(submitted) ? submitted[0] : '');
+      const selectedId = resolveSelectedId(rawSelected);
+      selectedLabel = answerLetterById.get(selectedId) || String(rawSelected || '');
+      if (selectedId && correctAnswers.includes(selectedId)) {
+        isCorrect = true;
+      }
+      irtItems.push({ question: q, scoreFraction: isCorrect ? 1.0 : 0.0 });
+    } else if (q.type === 'multiple_choice') {
+      const rawSelectedArr = Array.isArray(submitted) ? submitted : [submitted];
+      const selectedIds = [...new Set(rawSelectedArr.map(resolveSelectedId).filter(Boolean))];
+      selectedLabel = selectedIds.map(id => answerLetterById.get(id) || id).join(', ');
+      const allCorrectSelected = correctAnswers.every(id => selectedIds.includes(id));
+      const noIncorrectSelected = selectedIds.every(id => correctAnswers.includes(id));
+      if (allCorrectSelected && noIncorrectSelected && correctAnswers.length === selectedIds.length && correctAnswers.length > 0) {
+        isCorrect = true;
+      }
+      irtItems.push({ question: q, scoreFraction: isCorrect ? 1.0 : 0.0 });
+    } else if (q.type === 'msq') {
+      qMax = isVsat ? 6 : 1;
+      correctLabel = qAnswers
+        .map((a, idx) => `${String.fromCharCode(97 + idx)}:${a.is_correct ? 'Đúng' : 'Sai'}`)
+        .join(', ');
+      let fraction = 0;
+      if (typeof submitted === 'object' && submitted !== null) {
+        let correctSubItems = 0;
+        const selParts: string[] = [];
+        qAnswers.forEach((a, idx) => {
+          const rawChoice = (submitted as any)[a.id] ?? (submitted as any)[optLetters[idx]];
+          const normChoice = normalizeMsqChoice(rawChoice);
+          const expectedNorm = a.is_correct ? 'true' : 'false';
+          selParts.push(`${String.fromCharCode(97 + idx)}:${normChoice === 'true' ? 'Đúng' : normChoice === 'false' ? 'Sai' : '—'}`);
+          if (normChoice !== null && normChoice === expectedNorm) correctSubItems++;
+        });
+        selectedLabel = selParts.join(', ');
+        fraction = qAnswers.length > 0 ? (correctSubItems / qAnswers.length) : 0;
+        isCorrect = qAnswers.length > 0 && correctSubItems === qAnswers.length;
+        if (isVsat) {
+          const vsatTrueFalsePoints = [0, 1, 2, 3, 6];
+          qEarned = vsatTrueFalsePoints[Math.min(correctSubItems, 4)] || 0;
+          totalScore += qEarned;
+        } else {
+          // Chấm theo quy chế Bộ GD&ĐT: đúng 1 ý = 0.1đ, 2 ý = 0.25đ, 3 ý = 0.5đ, 4 ý = 1đ
+          const moEdTrueFalsePoints = [0, 0.1, 0.25, 0.5, 1];
+          qEarned = moEdTrueFalsePoints[Math.min(correctSubItems, 4)] || 0;
+          totalScore += qEarned;
+        }
+      }
+      irtItems.push({ question: q, scoreFraction: fraction });
+    } else if (q.type === 'sa') {
+      qMax = isVsat ? 6 : ppSa;
+      selectedLabel = String(submitted || '').trim();
+      correctLabel = String(q.answer || '');
+      if (typeof submitted === 'string' && q.answer) {
+        isCorrect = isShortAnswerMatch(submitted, q.answer);
+      }
+      irtItems.push({ question: q, scoreFraction: isCorrect ? 1.0 : 0.0 });
+    } else if (q.type === 'tl') {
+      qMax = 0;
+      selectedLabel = typeof submitted === 'string' ? submitted.trim() : JSON.stringify(submitted);
+      correctLabel = 'Tự luận (GV chấm)';
+    }
+
+    if (isCorrect) {
+      correctCount += 1;
+      if (q.type !== 'msq') {
+        if (isVsat) {
+          qEarned = 6;
+          totalScore += 6;
+        } else if (q.type === 'sa') {
+          qEarned = ppSa;
+          totalScore += ppSa;
+        } else {
+          qEarned = ppq;
+          totalScore += ppq;
+        }
+      }
+    }
+
+    answerDetails.push({
+      question_id: q.id,
+      question_index: questionIndex,
+      question_type: q.type,
+      selected_answer: submitted ?? null,
+      selected_label: selectedLabel || '—',
+      correct_label: correctLabel || '—',
+      is_correct: isCorrect,
+      earned_score: Math.round(qEarned * 100) / 100,
+      max_score: Math.round(qMax * 100) / 100,
+    });
+  });
+
+  const score = Math.round(totalScore * 100) / 100;
+
+  return {
+    score,
+    maxScore: scoringCfg.maxScore,
+    correctCount,
+    totalCount,
+    answeredCount,
+    answerDetails,
+    irtItems,
+  };
+}

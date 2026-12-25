@@ -5,9 +5,11 @@ export const prerender = false;
 
 // Pre-fill code from query param if provided
 const codeParam = Astro.url.searchParams.get('code') || '';
+const user = Astro.locals.user;
+const defaultName = user?.fullname || '';
 ---
 
-<Layout title="Phong thi truc tuyen">
+<Layout title="Phòng thi trực tuyến">
   <div class="min-h-[70vh] flex items-center justify-center py-12 px-4">
     <div class="w-full max-w-md">
       <!-- Card -->
@@ -21,8 +23,8 @@ const codeParam = Astro.url.searchParams.get('code') || '';
           </div>
         </div>
 
-        <h1 class="text-2xl font-extrabold text-gray-900 dark:text-white text-center mb-1">Vao phong thi</h1>
-        <p class="text-sm text-gray-500 dark:text-slate-400 text-center mb-8">Nhap ma phong va ten de bat dau lam bai</p>
+        <h1 class="text-2xl font-extrabold text-gray-900 dark:text-white text-center mb-1">Vào phòng thi</h1>
+        <p class="text-sm text-gray-500 dark:text-slate-400 text-center mb-8">Nhập mã phòng (hoặc quét QR) và tên để bắt đầu làm bài</p>
 
         <!-- Error alert -->
         <div id="error-alert" class="hidden mb-4 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800/40 rounded-xl text-sm text-red-600 dark:text-red-400 flex items-center gap-2">
@@ -57,12 +59,13 @@ const codeParam = Astro.url.searchParams.get('code') || '';
 
           <!-- Display name -->
           <div>
-            <label class="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1.5" for="display-name">Ten cua ban</label>
+            <label class="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1.5" for="display-name">Tên của bạn</label>
             <input
               type="text"
               id="display-name"
               name="displayName"
-              placeholder="Nguyen Van A"
+              value={defaultName}
+              placeholder="Nguyễn Văn A"
               maxlength="50"
               class="w-full px-4 py-3 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-base focus:outline-none focus:ring-2 focus:ring-emerald-500 dark:focus:ring-emerald-600 transition"
             />
@@ -163,7 +166,8 @@ const codeParam = Astro.url.searchParams.get('code') || '';
           showError(data.error || 'Khong the vao phong');
           return;
         }
-        // Save participant session in sessionStorage
+        // Save participant session per room code (prevents cross-room leakage)
+        sessionStorage.setItem(`room_participant_${code}`, JSON.stringify(data.participant));
         sessionStorage.setItem('room_participant', JSON.stringify(data.participant));
         sessionStorage.setItem('room_info', JSON.stringify(data.room));
         // Navigate to exam room page

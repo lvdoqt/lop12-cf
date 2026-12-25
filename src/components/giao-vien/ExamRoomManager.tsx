@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { Exam } from '../../types';
 import { withBase } from '../../lib/base';
 
 interface ExamRoom {
@@ -7,6 +6,8 @@ interface ExamRoom {
   code: string;
   exam_title?: string;
   exam_duration?: number;
+  class_id?: string | null;
+  class_name?: string | null;
   status: 'waiting' | 'active' | 'closed';
   created_at: string;
   closed_at: string | null;
@@ -22,13 +23,29 @@ interface Participant {
   answered_count: number;
 }
 
+interface TeacherClassOption {
+  id: string;
+  name: string;
+  grade: string;
+  subject: string;
+  memberCount: number;
+}
+
 interface Props {
   exams: { id: string; title: string; duration: number; subject?: { name: string } }[];
   teacherRooms: ExamRoom[];
+  classes: TeacherClassOption[];
 }
 
-function formatTime(iso: string) {
+function formatTime(iso: string | null) {
+  if (!iso) return '—';
   return new Date(iso).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+}
+
+function parseScore(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isNaN(n) ? null : n;
 }
 
 function StatusBadge({ status }: { status: ExamRoom['status'] }) {
@@ -46,19 +63,28 @@ function StatusBadge({ status }: { status: ExamRoom['status'] }) {
   );
 }
 
-export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: Props) {
+export default function ExamRoomManager({ exams, teacherRooms: initialRooms, classes }: Props) {
   const [rooms, setRooms] = useState<ExamRoom[]>(initialRooms);
   const [activeRoom, setActiveRoom] = useState<ExamRoom | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [selectedExamId, setSelectedExamId] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [notifyStudents, setNotifyStudents] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [toast, setToast] = useState('');
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
+  const [showQrModal, setShowQrModal] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inFlightRef = useRef(false);
   const lastFetchedAtRef = useRef<number>(Date.now());
 
-  // Poll participants when watching a room (12s, skips hidden tabs & overlapping requests)
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(prev => (prev === msg ? '' : prev)), 5000);
+  }, []);
+
+  // Fetch participants for a room (works for waiting, active, AND closed rooms)
   const pollParticipants = useCallback(async (room: ExamRoom) => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
@@ -67,9 +93,8 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
       if (res.ok) {
         const data = await res.json();
         setParticipants(data.participants || []);
-        // Update room status in case teacher changed it elsewhere
         if (data.room) {
-          setActiveRoom(prev => prev ? { ...prev, status: data.room.status } : prev);
+          setActiveRoom(prev => prev && prev.id === room.id ? { ...prev, status: data.room.status } : prev);
         }
         lastFetchedAtRef.current = Date.now();
       }
@@ -80,8 +105,11 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
   }, []);
 
   useEffect(() => {
-    if (!activeRoom || activeRoom.status === 'closed') return;
+    if (!activeRoom) return;
+    // Always fetch once so closed rooms still show saved scores
     pollParticipants(activeRoom);
+
+    if (activeRoom.status === 'closed') return;
     pollRef.current = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       pollParticipants(activeRoom);
@@ -100,18 +128,31 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
 
   async function createRoom() {
     if (!selectedExamId) { setError('Vui lòng chọn đề thi'); return; }
-    setCreating(true); setError('');
+    setCreating(true); setError(''); setToast('');
     try {
       const res = await fetch(withBase('/api/giao-vien/rooms'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId: selectedExamId }),
+        body: JSON.stringify({
+          examId: selectedExamId,
+          classId: selectedClassId || null,
+          notifyStudents: selectedClassId ? notifyStudents : false,
+        }),
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Lỗi tạo phòng'); return; }
       setRooms(prev => [data.room, ...prev]);
       setActiveRoom(data.room);
       setParticipants([]);
+      if (selectedClassId && notifyStudents) {
+        const clsName = data.room?.class_name || classes.find(c => c.id === selectedClassId)?.name || 'lớp';
+        const cnt = Number(data.notifiedCount || 0);
+        showToast(cnt > 0
+          ? `Đã tạo phòng ${data.room.code} và thông báo đến ${cnt} học sinh lớp ${clsName}.`
+          : `Đã tạo phòng ${data.room.code} và giao vào lớp ${clsName}.`);
+      } else {
+        showToast(`Đã tạo phòng thi ${data.room.code}.`);
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -142,72 +183,136 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
     }
   }
 
+  function getJoinUrl(code: string) {
+    if (typeof window === 'undefined') return withBase(`/thi-online?code=${code}`);
+    return `${window.location.origin}${withBase(`/thi-online?code=${code}`)}`;
+  }
+
   function copyCode(code: string) {
     navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopied('code');
+    setTimeout(() => setCopied(null), 2000);
   }
 
   function copyLink(code: string) {
-    const link = `${window.location.origin}${withBase(`/thi-online?code=${code}`)}`;
-    navigator.clipboard.writeText(link);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    navigator.clipboard.writeText(getJoinUrl(code));
+    setCopied('link');
+    setTimeout(() => setCopied(null), 2000);
+  }
+
+  function exportCSV(room: ExamRoom) {
+    const headers = ['STT', 'Họ và tên', 'Trạng thái', 'Số câu đã làm', 'Tổng số câu', 'Điểm số', 'Thời gian nộp'];
+    const rows = participants.map((p, idx) => {
+      const score = parseScore(p.score);
+      return [
+        idx + 1,
+        `"${p.display_name.replace(/"/g, '""')}"`,
+        p.submitted_at ? 'Đã nộp bài' : 'Đang làm bài',
+        p.answered_count,
+        p.total_questions,
+        score !== null ? score.toFixed(2) : '',
+        p.submitted_at ? formatTime(p.submitted_at) : '',
+      ];
+    });
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `Bang_diem_phong_${room.code}_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   const submitted = participants.filter(p => p.submitted_at).length;
   const inProgress = participants.filter(p => !p.submitted_at).length;
-  const avgScore = participants.filter(p => p.score !== null).length > 0
-    ? (participants.filter(p => p.score !== null).reduce((sum, p) => sum + p.score!, 0) / participants.filter(p => p.score !== null).length).toFixed(2)
+  const validScores = participants.map(p => parseScore(p.score)).filter((s): s is number => s !== null);
+  const avgScore = validScores.length > 0
+    ? (validScores.reduce((sum, s) => sum + s, 0) / validScores.length).toFixed(2)
     : null;
 
-  // ── Panel: watch active room ─────────────────────────────────────────────
+  // ── Panel: watch active (or closed) room ───────────────────────────────────
   if (activeRoom) {
+    const joinUrl = getJoinUrl(activeRoom.code);
+    const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(joinUrl)}`;
+
     return (
       <div className="space-y-5">
+        {toast && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-sm font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+            <span>✓ {toast}</span>
+            <button onClick={() => setToast('')} className="text-xs underline">Đóng</button>
+          </div>
+        )}
+
         {/* Room header */}
         <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-3 mb-1">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <StatusBadge status={activeRoom.status} />
+                {activeRoom.class_name && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                    🏫 Lớp {activeRoom.class_name}
+                  </span>
+                )}
                 <button
-                  onClick={() => { setActiveRoom(null); setParticipants([]); }}
-                  className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 transition"
+                  onClick={() => { setActiveRoom(null); setParticipants([]); setShowQrModal(false); }}
+                  className="text-xs font-semibold text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 transition"
                 >
-                  ← Quay lại
+                  ← Quay lại danh sách
                 </button>
               </div>
               <h2 className="text-xl font-bold text-gray-900 dark:text-white">{activeRoom.exam_title || 'Phòng thi'}</h2>
-              <p className="text-sm text-gray-500 dark:text-slate-400 mt-0.5">Thời gian: {activeRoom.exam_duration ?? 90} phút</p>
+              <p className="text-sm text-gray-500 dark:text-slate-400">
+                Thời gian: {activeRoom.exam_duration ?? 90} phút · Tạo lúc {formatTime(activeRoom.created_at)}
+              </p>
             </div>
 
-            {/* Room code display */}
-            <div className="flex flex-col items-center bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/20 dark:to-teal-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-2xl p-4 min-w-[180px]">
-              <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1 uppercase tracking-wider">Mã phòng</p>
-              <p className="text-4xl font-black tracking-[0.25em] text-emerald-600 dark:text-emerald-400 font-mono">{activeRoom.code}</p>
-              <div className="flex gap-2 mt-3">
-                <button
-                  onClick={() => copyCode(activeRoom.code)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition"
-                >
-                  {copied ? '✓ Đã sao' : 'Sao mã'}
-                </button>
-                <button
-                  onClick={() => copyLink(activeRoom.code)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition"
-                >
-                  Sao link
-                </button>
+            {/* Room code + QR card */}
+            <div className="flex flex-col sm:flex-row items-center gap-4 bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/20 dark:to-teal-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-2xl p-4 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowQrModal(true)}
+                className="p-2 bg-white rounded-xl border-2 border-emerald-400 shadow-sm hover:scale-105 transition shrink-0"
+                title="Bấm để phóng to mã QR"
+              >
+                <img src={qrSrc} alt={`QR phòng thi ${activeRoom.code}`} className="w-24 h-24 object-contain" />
+              </button>
+
+              <div className="flex flex-col items-center sm:items-start">
+                <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">Mã phòng</p>
+                <p className="text-4xl font-black tracking-[0.2em] text-emerald-600 dark:text-emerald-400 font-mono">{activeRoom.code}</p>
+                <div className="flex flex-wrap gap-2 mt-2.5">
+                  <button
+                    onClick={() => copyCode(activeRoom.code)}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition"
+                  >
+                    {copied === 'code' ? '✓ Đã sao' : 'Sao mã'}
+                  </button>
+                  <button
+                    onClick={() => copyLink(activeRoom.code)}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition"
+                  >
+                    {copied === 'link' ? '✓ Đã sao' : 'Sao link'}
+                  </button>
+                  <button
+                    onClick={() => setShowQrModal(true)}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:opacity-90 transition"
+                  >
+                    Phóng to QR
+                  </button>
+                </div>
               </div>
             </div>
           </div>
 
           {/* Student join URL hint */}
-          <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/40 rounded-xl text-sm text-blue-700 dark:text-blue-400">
-            <span className="font-semibold">Học sinh vào:</span>{' '}
-            <code className="bg-blue-100 dark:bg-blue-900/30 px-1.5 py-0.5 rounded text-xs">{typeof window !== 'undefined' ? window.location.origin : ''}{withBase('/thi-online')}</code>
-            {' '}→ nhập mã <strong>{activeRoom.code}</strong>
+          <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/40 rounded-xl text-sm text-blue-700 dark:text-blue-400 break-all">
+            <span className="font-semibold">Học sinh quét QR hoặc vào:</span>{' '}
+            <a href={joinUrl} target="_blank" rel="noreferrer" className="underline font-mono text-xs">{joinUrl}</a>
           </div>
 
           {/* Action buttons */}
@@ -217,7 +322,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
               className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-sm font-bold rounded-xl shadow-sm transition"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              Màn hình Live Dashboard chuyên sâu →
+              Màn hình Live Dashboard →
             </a>
             {activeRoom.status === 'waiting' && (
               <button
@@ -231,6 +336,16 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
                 Bắt đầu thi
               </button>
             )}
+            <button
+              onClick={() => exportCSV(activeRoom)}
+              disabled={participants.length === 0}
+              className="flex items-center gap-2 px-4 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/50 text-sm font-semibold rounded-xl transition disabled:opacity-50"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              Xuất CSV bảng điểm
+            </button>
             {activeRoom.status !== 'closed' && (
               <button
                 onClick={() => closeRoom(activeRoom)}
@@ -263,8 +378,10 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
         {/* Participant table */}
         <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
-            <h3 className="font-bold text-gray-900 dark:text-white">Danh sách học sinh</h3>
-            <span className="text-xs text-gray-400 dark:text-slate-500">Tự động cập nhật 12s</span>
+            <h3 className="font-bold text-gray-900 dark:text-white">Danh sách học sinh & Điểm số</h3>
+            <span className="text-xs text-gray-400 dark:text-slate-500">
+              {activeRoom.status === 'closed' ? 'Phòng đã đóng' : 'Tự động cập nhật 12s'}
+            </span>
           </div>
           {participants.length === 0 ? (
             <div className="py-16 text-center text-gray-400 dark:text-slate-500">
@@ -272,7 +389,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
               </svg>
               <p className="font-medium">Chưa có học sinh tham gia</p>
-              <p className="text-sm mt-1">Chia sẻ mã phòng <strong className="text-emerald-500">{activeRoom.code}</strong> để học sinh vào</p>
+              <p className="text-sm mt-1">Chiếu mã QR hoặc chia sẻ mã phòng <strong className="text-emerald-500">{activeRoom.code}</strong> để học sinh vào</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -288,7 +405,8 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
                   {participants.map((p, i) => {
-                    const pct = p.total_questions > 0 ? Math.round((p.answered_count / p.total_questions) * 100) : 0;
+                    const pct = p.total_questions > 0 ? Math.min(100, Math.round((p.answered_count / p.total_questions) * 100)) : 0;
+                    const score = parseScore(p.score);
                     return (
                       <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/30 transition-colors">
                         <td className="px-5 py-3.5 text-gray-400 dark:text-slate-500 font-mono text-xs">{i + 1}</td>
@@ -308,26 +426,26 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
-                            <span className="text-xs text-gray-500 dark:text-slate-400 tabular-nums w-16">
+                            <span className="text-xs text-gray-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
                               {p.answered_count}/{p.total_questions} câu
                             </span>
                           </div>
                         </td>
                         <td className="px-5 py-3.5">
                           {p.submitted_at ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 whitespace-nowrap">
                               ✓ Đã nộp {formatTime(p.submitted_at)}
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 whitespace-nowrap">
                               <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse inline-block" />
                               Đang làm
                             </span>
                           )}
                         </td>
                         <td className="px-5 py-3.5 text-right font-bold tabular-nums">
-                          {p.score !== null ? (
-                            <span className="text-emerald-600 dark:text-emerald-400">{p.score.toFixed(2)}</span>
+                          {score !== null ? (
+                            <span className="text-emerald-600 dark:text-emerald-400">{score.toFixed(2)}</span>
                           ) : (
                             <span className="text-gray-300 dark:text-slate-600">—</span>
                           )}
@@ -340,36 +458,117 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
             </div>
           )}
         </div>
+
+        {/* Fullscreen QR Modal */}
+        {showQrModal && (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setShowQrModal(false)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-8 max-w-md w-full text-center shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Quét mã QR vào phòng thi</h3>
+                <button
+                  onClick={() => setShowQrModal(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="inline-block p-4 bg-white rounded-2xl border-4 border-emerald-500 shadow-lg">
+                <img src={qrSrc} alt={`QR Code phòng thi ${activeRoom.code}`} className="w-64 h-64 sm:w-72 sm:h-72 object-contain" />
+              </div>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Mã phòng thi</p>
+                <p className="text-5xl font-black font-mono tracking-[0.25em] text-emerald-600 dark:text-emerald-400 mt-1">
+                  {activeRoom.code}
+                </p>
+                {activeRoom.class_name && (
+                  <p className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mt-1">Lớp {activeRoom.class_name}</p>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 break-all">{joinUrl}</p>
+              <button
+                onClick={() => copyLink(activeRoom.code)}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition"
+              >
+                {copied === 'link' ? '✓ Đã sao chép đường dẫn' : 'Sao chép link tham gia'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
-  // ── Panel: create room / room list ───────────────────────────────────────
+  // ── Panel: create room / room list ─────────────────────────────────────────
   return (
     <div className="space-y-6">
       {/* Create room card */}
-      <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
-        <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+      <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
           <svg className="w-5 h-5 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
           </svg>
           Tạo phòng thi mới
         </h2>
-        <div className="flex flex-col sm:flex-row gap-3">
-          <select
-            value={selectedExamId}
-            onChange={e => { setSelectedExamId(e.target.value); setError(''); }}
-            className="flex-1 px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          >
-            <option value="">— Chọn đề thi —</option>
-            {exams.map(e => (
-              <option key={e.id} value={e.id}>{e.title} ({e.duration}p)</option>
-            ))}
-          </select>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Đề thi *</label>
+            <select
+              value={selectedExamId}
+              onChange={e => { setSelectedExamId(e.target.value); setError(''); }}
+              className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="">— Chọn đề thi —</option>
+              {exams.map(e => (
+                <option key={e.id} value={e.id}>{e.title} ({e.duration}p)</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-gray-500 dark:text-slate-400 mb-1.5">Giao cho lớp (tùy chọn)</label>
+            <select
+              value={selectedClassId}
+              onChange={e => setSelectedClassId(e.target.value)}
+              className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="">— Không chọn lớp (chỉ dùng mã/QR) —</option>
+              {classes.map(c => (
+                <option key={c.id} value={c.id}>
+                  {c.name}{c.subject ? ` · ${c.subject}` : ''} ({c.memberCount} HS)
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+          {selectedClassId ? (
+            <label className="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={notifyStudents}
+                onChange={e => setNotifyStudents(e.target.checked)}
+                className="w-4 h-4 rounded accent-emerald-600"
+              />
+              <span>Gửi thông báo & giao phòng thi vào chuông/Dashboard của học sinh lớp này</span>
+            </label>
+          ) : (
+            <span className="text-xs text-gray-400 dark:text-slate-500">
+              Chọn lớp học để tự động gửi thông báo mời học sinh vào làm bài.
+            </span>
+          )}
+
           <button
             onClick={createRoom}
             disabled={creating || !selectedExamId}
-            className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-xl transition flex items-center gap-2 shrink-0"
+            className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-xl transition flex items-center justify-center gap-2 shrink-0"
           >
             {creating ? (
               <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
@@ -378,13 +577,14 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
               </svg>
             ) : (
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
               </svg>
             )}
-            Mở phòng
+            Mở phòng & Tạo QR
           </button>
         </div>
-        {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
+
+        {error && <p className="text-sm text-red-500 font-medium">{error}</p>}
       </div>
 
       {/* Recent rooms */}
@@ -392,28 +592,33 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
         <div>
           <h3 className="text-sm font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-3">Phòng thi gần đây</h3>
           <div className="space-y-2">
-            {rooms.slice(0, 10).map(room => (
+            {rooms.slice(0, 20).map(room => (
               <div
                 key={room.id}
                 className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl px-5 py-4 flex items-center justify-between gap-4 hover:border-emerald-300 dark:hover:border-emerald-700 transition-colors cursor-pointer"
-                onClick={() => { if (room.status !== 'closed') { setActiveRoom(room); setParticipants([]); } }}
+                onClick={() => { setActiveRoom(room); setParticipants([]); }}
               >
-                <div className="flex items-center gap-4">
-                  <div className="font-mono font-black text-lg text-emerald-600 dark:text-emerald-400 tracking-widest w-20 shrink-0">
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="font-mono font-black text-lg text-emerald-600 dark:text-emerald-400 tracking-widest w-16 shrink-0">
                     {room.code}
                   </div>
-                  <div>
-                    <p className="font-semibold text-gray-900 dark:text-white text-sm">{room.exam_title || 'Đề thi'}</p>
-                    <p className="text-xs text-gray-400 dark:text-slate-500 mt-0.5">{formatTime(room.created_at)}</p>
+                  <div className="min-w-0">
+                    <p className="font-semibold text-gray-900 dark:text-white text-sm truncate">{room.exam_title || 'Đề thi'}</p>
+                    <p className="text-xs text-gray-400 dark:text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
+                      <span>{formatTime(room.created_at)}</span>
+                      {room.class_name && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-300 font-semibold text-[10px]">
+                          Lớp {room.class_name}
+                        </span>
+                      )}
+                    </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 shrink-0">
                   <StatusBadge status={room.status} />
-                  {room.status !== 'closed' && (
-                    <svg className="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-                    </svg>
-                  )}
+                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hidden sm:inline">
+                    {room.status === 'closed' ? 'Xem điểm →' : 'Quản lý →'}
+                  </span>
                 </div>
               </div>
             ))}
@@ -427,7 +632,7 @@ export default function ExamRoomManager({ exams, teacherRooms: initialRooms }: P
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
           </svg>
           <p className="font-medium text-base">Chưa có phòng thi nào</p>
-          <p className="text-sm mt-1">Chọn một đề thi và nhấn <strong>Mở phòng</strong> để bắt đầu</p>
+          <p className="text-sm mt-1">Chọn một đề thi (và lớp học nếu muốn) rồi nhấn <strong>Mở phòng & Tạo QR</strong></p>
         </div>
       )}
     </div>

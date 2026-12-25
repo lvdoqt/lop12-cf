@@ -271,11 +271,13 @@ export interface LessonProgress {
 
 export interface ExamRoom {
   id: string;
-  code: string;            // 6-char alphanum, e.g. 'A3K7P2'
+  code: string;            // 4-digit code or alphanum
   exam_id: string;
   exam_title?: string;     // denormalized for display
   exam_duration?: number;  // denormalized for display (minutes)
   teacher_id: string;
+  class_id?: string | null;
+  class_name?: string | null;
   status: 'waiting' | 'active' | 'closed';
   created_at: string;
   closed_at: string | null;
@@ -419,6 +421,7 @@ export interface UserCourseInsights {
 export interface RoomParticipant {
   id: string;
   room_id: string;
+  user_id?: string | null;
   display_name: string;
   joined_at: string;
   submitted_at: string | null;

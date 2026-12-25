@@ -270,13 +270,13 @@ export default function ReadListQuestion({ question, index, mode, selectedAnswer
 
                   return (
                     <li key={i} className={`border-t ${subDivider} pt-3 first:border-t-0 first:pt-0`}>
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <p className="text-sm md:text-base font-semibold text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+                      <div className="flex items-start justify-between gap-2 mb-2 min-w-0">
+                        <p className="min-w-0 flex-1 text-sm md:text-base font-semibold text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
                           <span className={`${mode === 'review' ? 'text-blue-600 dark:text-blue-400 font-extrabold' : subNumColor} mr-1`}>Câu {index + i}.</span>
                           <MathContent
                             as="span"
                             inline
-                            className="inline [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1"
+                            className="exam-rich-content min-w-0 inline [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1"
                             text={displayQuestion}
                           />
                         </p>
@@ -321,7 +321,7 @@ export default function ReadListQuestion({ question, index, mode, selectedAnswer
                               <div className={`w-6 h-6 rounded-lg mr-3 flex items-center justify-center font-bold text-xs transition-colors border shrink-0 ${letterStyle}`}>
                                 {l}
                               </div>
-                              <MathContent className="text-sm md:text-base font-medium flex-1" text={text} inline />
+                              <MathContent className="exam-rich-content min-w-0 text-sm md:text-base font-medium flex-1" text={text} inline />
                               {mode === 'review' && isCorrect && (
                                 <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400 ml-auto shrink-0" fill="currentColor" viewBox="0 0 20 20">
                                   <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
@@ -378,13 +378,13 @@ export default function ReadListQuestion({ question, index, mode, selectedAnswer
 
               return (
                 <li key={i} className={`border-t ${subDivider} pt-3 first:border-t-0 first:pt-0`}>
-                  <div className="flex items-start justify-between gap-2 mb-2">
-                    <p className="text-sm md:text-base font-semibold text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+                  <div className="flex items-start justify-between gap-2 mb-2 min-w-0">
+                    <p className="min-w-0 flex-1 text-sm md:text-base font-semibold text-gray-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
                       <span className={`${mode === 'review' ? 'text-blue-600 dark:text-blue-400 font-extrabold' : subNumColor} mr-1`}>Câu {index + i}.</span>
                       <MathContent
                         as="span"
                         inline
-                        className="inline [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1"
+                        className="exam-rich-content min-w-0 inline [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1"
                         text={displayQuestion}
                       />
                     </p>
@@ -429,7 +429,7 @@ export default function ReadListQuestion({ question, index, mode, selectedAnswer
                           <div className={`w-6 h-6 rounded-lg mr-3 flex items-center justify-center font-bold text-xs transition-colors border shrink-0 ${letterStyle}`}>
                             {l}
                           </div>
-                          <MathContent className="text-sm md:text-base font-medium flex-1" text={text} inline />
+                          <MathContent className="exam-rich-content min-w-0 text-sm md:text-base font-medium flex-1" text={text} inline />
                           {mode === 'review' && isCorrect && (
                             <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400 ml-auto shrink-0" fill="currentColor" viewBox="0 0 20 20">
                               <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />

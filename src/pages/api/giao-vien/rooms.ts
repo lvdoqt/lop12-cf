@@ -1,9 +1,9 @@
 import type { APIRoute } from 'astro';
-import { roomStore } from '../../../services/db';
+import { db, roomStore } from '../../../services/db';
 
 export const prerender = false;
 
-// POST /api/giao-vien/rooms — Create a new exam room (teacher only)
+// POST /api/giao-vien/rooms — Create a new exam room (teacher/admin only)
 export const POST: APIRoute = async ({ request, locals }) => {
   const user = locals.user;
   if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
@@ -11,13 +11,59 @@ export const POST: APIRoute = async ({ request, locals }) => {
   }
 
   try {
-    const { examId } = await request.json();
+    const body = await request.json();
+    const { examId, classId, notifyStudents = true } = body || {};
     if (!examId) {
       return new Response(JSON.stringify({ error: 'examId is required' }), { status: 400 });
     }
 
-    const room = await roomStore.createRoom(examId, user.id);
-    return new Response(JSON.stringify({ room }), { status: 201 });
+    let cls: Awaited<ReturnType<typeof db.getClassById>> = null;
+    if (classId) {
+      cls = await db.getClassById(String(classId));
+      if (!cls) {
+        return new Response(JSON.stringify({ error: 'Không tìm thấy lớp học.' }), { status: 404 });
+      }
+      if (user.role !== 'admin' && cls.teacher_id !== user.id) {
+        return new Response(JSON.stringify({ error: 'Bạn không có quyền giao phòng thi cho lớp này.' }), { status: 403 });
+      }
+    }
+
+    const room = await roomStore.createRoom(examId, user.id, {
+      classId: cls?.id ?? null,
+      className: cls?.name ?? null,
+    });
+
+    let notifiedCount = 0;
+    if (cls && notifyStudents !== false) {
+      try {
+        const [exam, existingAssignments, members] = await Promise.all([
+          db.getExamById(examId),
+          db.getClassAssignments(cls.id),
+          db.getClassMembers(cls.id),
+        ]);
+        const marker = `[ROOM:${room.code}]`;
+        const alreadyExists = existingAssignments.some(a => String(a.note || '').includes(marker));
+        if (!alreadyExists) {
+          await db.createAssignment({
+            class_id: cls.id,
+            type: 'exam',
+            ref_id: examId,
+            ref_title: exam?.title || room.exam_title || 'Đề thi trực tuyến',
+            assigned_by: user.id,
+            deadline: null,
+            note: `${marker} Phòng thi trực tuyến — Mã phòng: ${room.code}`,
+          });
+        }
+        notifiedCount = members.length || cls.memberCount || 0;
+      } catch (assignErr) {
+        console.warn('[api/giao-vien/rooms] Failed to create class assignment notification:', assignErr);
+      }
+    }
+
+    return new Response(JSON.stringify({ room, notifiedCount }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message }), { status: 500 });
   }
@@ -39,7 +85,7 @@ export const DELETE: APIRoute = async ({ url, locals }) => {
   if (!room) {
     return new Response(JSON.stringify({ error: 'Room not found' }), { status: 404 });
   }
-  if (room.teacher_id !== user.id) {
+  if (room.teacher_id !== user.id && user.role !== 'admin') {
     return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 });
   }
 
@@ -62,7 +108,9 @@ export const PATCH: APIRoute = async ({ request, locals }) => {
 
     const room = await roomStore.getRoomById(roomId);
     if (!room) return new Response(JSON.stringify({ error: 'Room not found' }), { status: 404 });
-    if (room.teacher_id !== user.id) return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 });
+    if (room.teacher_id !== user.id && user.role !== 'admin') {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 });
+    }
 
     const activated = await roomStore.activateRoom(roomId);
     return new Response(JSON.stringify({ room: activated }), { status: 200 });

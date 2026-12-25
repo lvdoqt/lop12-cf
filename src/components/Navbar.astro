@@ -1,5 +1,5 @@
 ---
-import { db } from '../services/db';
+import { db, roomStore } from '../services/db';
 
 interface Props {
   showNavMenu?: boolean;
@@ -12,20 +12,33 @@ const teacherNotices = user?.role === 'teacher' ? await db.getTeacherNotices(fal
 const teacherTaskCount = teacherNotices.filter(notice => notice.kind === 'task').length;
 const forumUnread = user ? await db.getUnreadForumNotificationCount(user.id) : 0;
 
-// Đề thi & bài học giáo viên giao mà học sinh chưa hoàn thành / chưa vào học
+// Đề thi, bài học & phòng thi trực tuyến giáo viên giao mà học sinh chưa hoàn thành
 let pendingAssignments: { href: string; icon: string; title: string; subtitle: string; deadline: string | null }[] = [];
+let activeExamRooms: { code: string; title: string; className: string | null; status: 'waiting' | 'active' | 'closed' }[] = [];
 if (user?.role === 'student') {
   try {
-    const [assigned, myAttempts, myViews] = await Promise.all([
+    const [assigned, myAttempts, myViews, myRooms] = await Promise.all([
       db.getStudentAssignments(user.id),
       db.getAttempts(user.id),
       db.getUserAssignmentViews(user.id),
+      roomStore.getActiveRoomsForStudent(user.id),
     ]);
+    activeExamRooms = myRooms
+      .filter(r => !r.alreadySubmitted)
+      .map(r => ({
+        code: r.code,
+        title: r.exam_title || 'Phòng thi trực tuyến',
+        className: r.class_name || null,
+        status: r.status,
+      }));
+    const activeRoomExamIds = new Set(myRooms.map(r => r.exam_id));
     const doneExams = new Set(myAttempts.filter(a => a.finished_at).map(a => a.exam_id));
     const viewByAssignId = new Map(myViews.map(v => [v.assignment_id, v]));
     const seen = new Set<string>();
     for (const a of assigned) {
       if (a.type === 'exam') {
+        const noteStr = String(a.note || '');
+        if (noteStr.includes('[ROOM:') && activeRoomExamIds.has(a.ref_id)) continue;
         const v = viewByAssignId.get(a.id);
         const practiceDone = Boolean(v && ((v.completed_count || 0) > 0 || (v.document_views || 0) > 0));
         const key = `exam:${a.ref_id}`;
@@ -121,13 +134,35 @@ if (user?.role === 'student') {
           <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
           </svg>
-          {(pendingAssignments.length + forumUnread) > 0 && (
-            <span class={`absolute -right-0.5 -top-0.5 min-w-4 h-4 px-1 rounded-full text-white text-[9px] font-black flex items-center justify-center ring-2 ring-blue-600 dark:ring-blue-800 ${pendingAssignments.length > 0 ? 'bg-amber-500' : 'bg-rose-500'}`}>
-              {(pendingAssignments.length + forumUnread) > 9 ? '9+' : (pendingAssignments.length + forumUnread)}
+          {(activeExamRooms.length + pendingAssignments.length + forumUnread) > 0 && (
+            <span class={`absolute -right-0.5 -top-0.5 min-w-4 h-4 px-1 rounded-full text-white text-[9px] font-black flex items-center justify-center ring-2 ring-blue-600 dark:ring-blue-800 ${activeExamRooms.length > 0 ? 'bg-emerald-500' : pendingAssignments.length > 0 ? 'bg-amber-500' : 'bg-rose-500'}`}>
+              {(activeExamRooms.length + pendingAssignments.length + forumUnread) > 9 ? '9+' : (activeExamRooms.length + pendingAssignments.length + forumUnread)}
             </span>
           )}
         </button>
         <div id="assign-bell-menu" class="hidden absolute right-0 mt-2 w-80 max-w-[90vw] bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden z-50">
+          {activeExamRooms.length > 0 && (
+            <div class="border-b border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/60 dark:bg-emerald-950/20">
+              <div class="px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                Phòng thi trực tuyến đang mở ({activeExamRooms.length})
+              </div>
+              <ul class="divide-y divide-emerald-100/80 dark:divide-emerald-900/30">
+                {activeExamRooms.map(room => (
+                  <li>
+                    <a href={`/thi-online?code=${room.code}`} class="block px-4 py-2.5 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/30 transition">
+                      <p class="text-sm font-bold text-emerald-900 dark:text-emerald-100 truncate">🎯 {room.title}</p>
+                      <p class="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5">
+                        Mã phòng: <strong class="font-mono">{room.code}</strong>
+                        {room.className ? ` · Lớp ${room.className}` : ''}
+                        {room.status === 'active' ? ' · Đang thi' : ' · Đang chờ'}
+                      </p>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div class="px-4 py-3 border-b border-gray-100 dark:border-slate-800 text-sm font-bold text-gray-900 dark:text-white">
             Bài được giao chưa xong {pendingAssignments.length > 0 && <span class="text-amber-600">({pendingAssignments.length})</span>}
           </div>

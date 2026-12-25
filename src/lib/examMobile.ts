@@ -61,9 +61,13 @@ export function enhanceExamScrollables(root: HTMLElement | null): () => void {
   }
 
   const containers = Array.from(
-    root.querySelectorAll<HTMLElement>('.exam-rich-content, .question-text')
+    root.querySelectorAll<HTMLElement>('.exam-rich-content, .question-text, .prose')
   );
-  if (root.classList.contains('exam-rich-content') || root.classList.contains('question-text')) {
+  if (
+    root.classList.contains('exam-rich-content') ||
+    root.classList.contains('question-text') ||
+    root.classList.contains('prose')
+  ) {
     containers.unshift(root);
   }
 
@@ -88,6 +92,16 @@ export function enhanceExamScrollables(root: HTMLElement | null): () => void {
     container.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
       if (img.closest('.katex')) return;
       wrapInScrollBox(img, 'exam-media-scroll');
+    });
+
+    // 4. Wrap wide inline KaTeX blocks (e.g. \begin{array} variation tables)
+    container.querySelectorAll<HTMLElement>('.katex').forEach((katexEl) => {
+      if (katexEl.closest('.katex-display, .exam-scroll-box')) return;
+      const parentWidth = katexEl.parentElement?.clientWidth || container.clientWidth || 0;
+      const hasArray = Boolean(katexEl.querySelector('.mtable'));
+      if (hasArray || (parentWidth > 0 && katexEl.scrollWidth > parentWidth + 4)) {
+        wrapInScrollBox(katexEl, 'exam-math-scroll');
+      }
     });
   }
 

@@ -338,7 +338,7 @@ function mapDbQuestionToAppQuestion(dbQ: any): Question & { answers: Answer[], s
   const categoryId = metadata.category_id || null;
 
   const rawOptions = Array.isArray(dbQ.options) ? dbQ.options : [];
-  const correctLetters = (dbQ.answer || '').split(',').map((l: string) => l.trim().toUpperCase());
+  const correctLetters = (dbQ.answer || '').split(',').map((l: string) => l.trim().replace(/\.$/, '').toUpperCase());
 
   const alphabet = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
   const answers: Answer[] = rawOptions.map((opt: string, idx: number) => {
@@ -5949,10 +5949,33 @@ async function dbUniqueRoomCode(): Promise<string> {
   return generateRoomCode(); // fallback, DB unique constraint will catch collisions
 }
 
+function normalizeRoomParticipant(row: any): RoomParticipant {
+  const numScore = row.score === null || row.score === undefined || row.score === ''
+    ? null
+    : Number(row.score);
+  return {
+    ...row,
+    score: numScore !== null && !Number.isNaN(numScore) ? numScore : null,
+    total_questions: Number(row.total_questions ?? 0),
+    answered_count: Number(row.answered_count ?? 0),
+  } as RoomParticipant;
+}
+
+function isMissingColumnDbError(err: any): boolean {
+  if (!err) return false;
+  if (err.code === '42703') return true;
+  const msg = String(err.message || '');
+  return msg.includes('column') && msg.includes('does not exist');
+}
+
 export const roomStore = {
   // ── Teacher operations ──────────────────────────────────────────────────────
 
-  async createRoom(examId: string, teacherId: string): Promise<ExamRoom> {
+  async createRoom(
+    examId: string,
+    teacherId: string,
+    options?: { classId?: string | null; className?: string | null }
+  ): Promise<ExamRoom> {
     // Fetch exam info to denormalize title/duration
     let examTitle = '';
     let examDuration = 90;
@@ -5964,6 +5987,9 @@ export const roomStore = {
       }
     } catch (_) {}
 
+    const classId = options?.classId || null;
+    const className = options?.className || null;
+
     if (isInMockMode()) {
       const room: ExamRoom = {
         id: `room-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -5972,6 +5998,8 @@ export const roomStore = {
         exam_title: examTitle,
         exam_duration: examDuration,
         teacher_id: teacherId,
+        class_id: classId,
+        class_name: className,
         status: 'waiting',
         created_at: new Date().toISOString(),
         closed_at: null,
@@ -5986,18 +6014,35 @@ export const roomStore = {
     const code = await dbUniqueRoomCode();
     const id = `room-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-    const { data, error } = await client.from('exam_rooms').insert([{
+    const basePayload = {
       id,
       code,
       exam_id: examId,
       exam_title: examTitle,
       exam_duration: examDuration,
       teacher_id: teacherId,
-      status: 'waiting',
-    }]).select().single();
+      status: 'waiting' as const,
+    };
+
+    let { data, error } = await client
+      .from('exam_rooms')
+      .insert([{ ...basePayload, class_id: classId, class_name: className }])
+      .select()
+      .single();
+
+    if (error && isMissingColumnDbError(error)) {
+      console.warn('[roomStore.createRoom] class_id/class_name column missing, retrying without them.');
+      const fallback = await client.from('exam_rooms').insert([basePayload]).select().single();
+      data = fallback.data;
+      error = fallback.error;
+    }
 
     if (error) { console.error('[roomStore.createRoom] error:', error); throw error; }
-    const created = data as ExamRoom;
+    const created: ExamRoom = {
+      ...(data as ExamRoom),
+      class_id: (data as any)?.class_id ?? classId,
+      class_name: (data as any)?.class_name ?? className,
+    };
     _roomByCodeCache.set(created.code.toUpperCase(), created, 5_000);
     _roomByIdCache.set(created.id, created, 5_000);
     return created;
@@ -6085,16 +6130,34 @@ export const roomStore = {
 
   // ── Participant operations ──────────────────────────────────────────────────
 
-  async joinRoom(roomId: string, displayName: string, totalQuestions: number): Promise<RoomParticipant> {
+  async joinRoom(
+    roomId: string,
+    displayName: string,
+    totalQuestions: number,
+    userId?: string | null
+  ): Promise<RoomParticipant> {
+    const cleanUserId = userId || null;
     if (isInMockMode()) {
       const existing = _roomParticipants.find(
-        p => p.room_id === roomId && p.display_name.toLowerCase() === displayName.toLowerCase()
+        p => p.room_id === roomId && (
+          (cleanUserId && p.user_id === cleanUserId) ||
+          p.display_name.toLowerCase() === displayName.toLowerCase()
+        )
       );
-      if (existing) return existing;
+      if (existing) {
+        if (existing.total_questions === 0 && totalQuestions > 0) {
+          existing.total_questions = totalQuestions;
+        }
+        if (cleanUserId && !existing.user_id) {
+          existing.user_id = cleanUserId;
+        }
+        return existing;
+      }
 
       const participant: RoomParticipant = {
         id: `rp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         room_id: roomId,
+        user_id: cleanUserId,
         display_name: displayName,
         joined_at: new Date().toISOString(),
         submitted_at: null,
@@ -6109,22 +6172,92 @@ export const roomStore = {
     const client = adminClient();
     if (!client) throw new Error('[roomStore.joinRoom] Admin client unavailable.');
 
-    // Check for existing participant (re-join scenario)
-    const { data: existing } = await client.from('room_participants')
-      .select('*').eq('room_id', roomId).ilike('display_name', displayName).limit(1);
-    if (existing && existing.length > 0) return existing[0] as RoomParticipant;
+    // Check for existing participant (re-join scenario) by user_id first, then display_name
+    let existingRow: any = null;
+    if (cleanUserId) {
+      const { data: byUser, error: byUserErr } = await client
+        .from('room_participants')
+        .select('*')
+        .eq('room_id', roomId)
+        .eq('user_id', cleanUserId)
+        .limit(1);
+      if (!byUserErr && byUser && byUser.length > 0) {
+        existingRow = byUser[0];
+      } else if (byUserErr && !isMissingColumnDbError(byUserErr)) {
+        console.warn('[roomStore.joinRoom] user_id lookup error:', byUserErr);
+      }
+    }
+
+    if (!existingRow) {
+      const { data: byName } = await client
+        .from('room_participants')
+        .select('*')
+        .eq('room_id', roomId)
+        .ilike('display_name', displayName)
+        .limit(1);
+      if (byName && byName.length > 0) existingRow = byName[0];
+    }
+
+    if (existingRow) {
+      const patch: Record<string, any> = {};
+      if ((!existingRow.total_questions || Number(existingRow.total_questions) === 0) && totalQuestions > 0) {
+        patch.total_questions = totalQuestions;
+      }
+      if (cleanUserId && !existingRow.user_id) {
+        patch.user_id = cleanUserId;
+      }
+      if (Object.keys(patch).length > 0) {
+        const { data: patched, error: patchErr } = await client
+          .from('room_participants')
+          .update(patch)
+          .eq('id', existingRow.id)
+          .select()
+          .single();
+        if (!patchErr && patched) {
+          _roomParticipantsCache.delete(roomId);
+          return normalizeRoomParticipant(patched);
+        }
+        if (patchErr && isMissingColumnDbError(patchErr) && patch.total_questions) {
+          const { data: patchedTq } = await client
+            .from('room_participants')
+            .update({ total_questions: patch.total_questions })
+            .eq('id', existingRow.id)
+            .select()
+            .single();
+          if (patchedTq) {
+            _roomParticipantsCache.delete(roomId);
+            return normalizeRoomParticipant(patchedTq);
+          }
+        }
+      }
+      return normalizeRoomParticipant(existingRow);
+    }
 
     const id = `rp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const { data, error } = await client.from('room_participants').insert([{
+    const baseInsert = {
       id,
       room_id: roomId,
       display_name: displayName,
       total_questions: totalQuestions,
       answered_count: 0,
-    }]).select().single();
+    };
+
+    let { data, error } = await client
+      .from('room_participants')
+      .insert([{ ...baseInsert, user_id: cleanUserId }])
+      .select()
+      .single();
+
+    if (error && isMissingColumnDbError(error)) {
+      console.warn('[roomStore.joinRoom] user_id column missing, retrying without it.');
+      const fallback = await client.from('room_participants').insert([baseInsert]).select().single();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
     if (error) { console.error('[roomStore.joinRoom] error:', error); throw error; }
     _roomParticipantsCache.delete(roomId);
-    return data as RoomParticipant;
+    return normalizeRoomParticipant(data);
   },
 
   async getParticipant(participantId: string): Promise<RoomParticipant | null> {
@@ -6134,8 +6267,8 @@ export const roomStore = {
     const client = adminClient();
     if (!client) return null;
     const { data, error } = await client.from('room_participants').select('*').eq('id', participantId).single();
-    if (error) return null;
-    return data as RoomParticipant;
+    if (error || !data) return null;
+    return normalizeRoomParticipant(data);
   },
 
   async getParticipants(roomId: string): Promise<RoomParticipant[]> {
@@ -6150,7 +6283,7 @@ export const roomStore = {
       const { data, error } = await client.from('room_participants').select('*')
         .eq('room_id', roomId).order('joined_at', { ascending: true });
       if (error) { console.error('[roomStore.getParticipants] error:', error); return []; }
-      return (data || []) as RoomParticipant[];
+      return (data || []).map(normalizeRoomParticipant);
     });
   },
 
@@ -6164,21 +6297,23 @@ export const roomStore = {
     if (!client) return null;
     // Only update if not yet submitted
     const { data, error } = await client.from('room_participants')
-      .update({ answered_count: answeredCount })
+      .update({ answered_count: Math.max(0, Math.floor(Number(answeredCount) || 0)) })
       .eq('id', participantId).is('submitted_at', null)
       .select().single();
     if (error) { console.error('[roomStore.updateProgress] error:', error); return null; }
-    const updated = data as RoomParticipant;
+    const updated = normalizeRoomParticipant(data);
     if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
     return updated;
   },
 
   async submitParticipant(participantId: string, score: number, answeredCount: number): Promise<RoomParticipant | null> {
+    const safeScore = Math.max(0, Math.min(999.99, Math.round((Number(score) || 0) * 100) / 100));
+    const safeAnswered = Math.max(0, Math.floor(Number(answeredCount) || 0));
     if (isInMockMode()) {
       const p = _roomParticipants.find(p => p.id === participantId);
       if (p) {
-        p.score = score;
-        p.answered_count = answeredCount;
+        p.score = safeScore;
+        p.answered_count = safeAnswered;
         p.submitted_at = new Date().toISOString();
       }
       return p ?? null;
@@ -6187,15 +6322,147 @@ export const roomStore = {
     if (!client) return null;
     const { data, error } = await client.from('room_participants')
       .update({
-        score,
-        answered_count: answeredCount,
+        score: safeScore,
+        answered_count: safeAnswered,
         submitted_at: new Date().toISOString(),
       })
       .eq('id', participantId).select().single();
-    if (error) { console.error('[roomStore.submitParticipant] error:', error); return null; }
-    const updated = data as RoomParticipant;
+    if (error || !data) {
+      console.error('[roomStore.submitParticipant] error:', error);
+      return null;
+    }
+    const updated = normalizeRoomParticipant(data);
     if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
     return updated;
+  },
+
+  async getActiveRoomsForStudent(
+    userId: string
+  ): Promise<Array<ExamRoom & { class_name?: string | null; alreadySubmitted?: boolean }>> {
+    if (!userId) return [];
+
+    const roomTagRegex = /\[ROOM:([A-Z0-9]{4,10})\]/i;
+
+    if (isInMockMode()) {
+      const classIds = mockClassMembers.filter(m => m.user_id === userId).map(m => m.class_id);
+      if (!classIds.length) return [];
+      const classNameMap = new Map(mockClasses.filter(c => classIds.includes(c.id)).map(c => [c.id, c.name]));
+
+      const tagCodes = new Map<string, string>();
+      for (const a of mockClassAssignments) {
+        if (!classIds.includes(a.class_id) || a.type !== 'exam') continue;
+        const m = String(a.note || '').match(roomTagRegex);
+        if (m) tagCodes.set(m[1].toUpperCase(), classNameMap.get(a.class_id) || '');
+      }
+
+      const active = _examRooms.filter(
+        r => (r.status === 'waiting' || r.status === 'active') && (
+          (r.class_id && classIds.includes(r.class_id)) ||
+          tagCodes.has(r.code.toUpperCase())
+        )
+      );
+      return active
+        .map(r => {
+          const submitted = _roomParticipants.some(
+            p => p.room_id === r.id && p.user_id === userId && p.submitted_at !== null
+          );
+          return {
+            ...r,
+            class_name: r.class_name || (r.class_id ? classNameMap.get(r.class_id) : null) || tagCodes.get(r.code.toUpperCase()) || null,
+            alreadySubmitted: submitted,
+          };
+        })
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    }
+
+    const client = adminClient();
+    if (!client) return [];
+
+    const { data: memberRows, error: memberErr } = await client
+      .from('class_members')
+      .select('class_id')
+      .eq('user_id', userId);
+    if (memberErr || !memberRows || memberRows.length === 0) return [];
+    const classIds = memberRows.map((r: any) => r.class_id).filter(Boolean);
+    if (classIds.length === 0) return [];
+
+    const [{ data: classRows }, assignmentsRes, directRoomsRes] = await Promise.all([
+      client.from('classes').select('id, name').in('id', classIds),
+      client.from('class_assignments').select('class_id, note').in('class_id', classIds).eq('type', 'exam'),
+      client.from('exam_rooms').select('*').in('class_id', classIds).in('status', ['waiting', 'active']),
+    ]);
+
+    const classNameMap = new Map<string, string>(
+      (classRows || []).map((c: any) => [c.id, c.name])
+    );
+
+    const roomMap = new Map<string, ExamRoom & { class_name?: string | null; alreadySubmitted?: boolean }>();
+
+    if (!directRoomsRes.error && directRoomsRes.data) {
+      for (const row of directRoomsRes.data as ExamRoom[]) {
+        roomMap.set(row.id, {
+          ...row,
+          class_name: row.class_name || (row.class_id ? classNameMap.get(row.class_id) : null) || null,
+        });
+      }
+    } else if (directRoomsRes.error && !isMissingColumnDbError(directRoomsRes.error)) {
+      console.warn('[roomStore.getActiveRoomsForStudent] directRooms error:', directRoomsRes.error);
+    }
+
+    // Fallback via [ROOM:CODE] tag in class_assignments (works even before SQL migration)
+    const codeToClassName = new Map<string, string>();
+    if (!assignmentsRes.error && assignmentsRes.data) {
+      for (const a of assignmentsRes.data as Array<{ class_id: string; note: string }>) {
+        const match = String(a.note || '').match(roomTagRegex);
+        if (match) {
+          const code = match[1].toUpperCase();
+          if (!codeToClassName.has(code)) {
+            codeToClassName.set(code, classNameMap.get(a.class_id) || '');
+          }
+        }
+      }
+    }
+
+    if (codeToClassName.size > 0) {
+      const codes = [...codeToClassName.keys()];
+      const { data: tagRooms, error: tagErr } = await client
+        .from('exam_rooms')
+        .select('*')
+        .in('code', codes)
+        .in('status', ['waiting', 'active']);
+      if (!tagErr && tagRooms) {
+        for (const row of tagRooms as ExamRoom[]) {
+          if (!roomMap.has(row.id)) {
+            roomMap.set(row.id, {
+              ...row,
+              class_name: row.class_name || codeToClassName.get(row.code.toUpperCase()) || null,
+            });
+          }
+        }
+      }
+    }
+
+    const rooms = [...roomMap.values()];
+    if (rooms.length === 0) return [];
+
+    // Check which rooms this student has already submitted
+    const roomIds = rooms.map(r => r.id);
+    const submittedRoomIds = new Set<string>();
+    const { data: partRows, error: partErr } = await client
+      .from('room_participants')
+      .select('room_id, submitted_at')
+      .in('room_id', roomIds)
+      .eq('user_id', userId)
+      .not('submitted_at', 'is', null);
+    if (!partErr && partRows) {
+      for (const p of partRows as Array<{ room_id: string }>) {
+        submittedRoomIds.add(p.room_id);
+      }
+    }
+
+    return rooms
+      .map(r => ({ ...r, alreadySubmitted: submittedRoomIds.has(r.id) }))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   },
 };
 

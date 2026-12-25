@@ -62,6 +62,7 @@
   body.exam-mode {
     overscroll-behavior-y: none;
     overscroll-behavior: none;
+    overflow-x: clip;
   }
 
   body.exam-mode {
@@ -142,9 +143,23 @@
   }
 
   .exam-rich-content {
+    min-width: 0;
     max-width: 100%;
     overflow-wrap: break-word;
     word-break: break-word;
+  }
+
+  /* Defensive pre-JS scroll so wide tables never push mobile viewport horizontally */
+  .exam-rich-content > table {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .exam-math-scroll {
+    padding-bottom: 0.25rem;
   }
 
   .exam-scroll-box {
@@ -184,6 +199,7 @@
   }
 
   .exam-scroll-box table {
+    display: table;
     width: max-content;
     min-width: 100%;
     border-collapse: collapse;

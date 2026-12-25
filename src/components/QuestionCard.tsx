@@ -139,18 +139,40 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
   }, [question.answers]);
 
   useEffect(() => {
-    if (cardRef.current && typeof window !== 'undefined' && (window as any).renderMathInElement) {
-      (window as any).renderMathInElement(cardRef.current, {
-        delimiters: [
-          { left: '$$', right: '$$', display: true },
-          { left: '$', right: '$', display: false },
-          { left: '\\(', right: '\\)', display: false },
-          { left: '\\[', right: '\\]', display: true }
-        ],
-        throwOnError: false
-      });
+    let retryTimer: number | undefined;
+    let cleanupScrollables: (() => void) | undefined;
+    let attempts = 0;
+
+    const run = () => {
+      if (!cardRef.current) return;
+      const autoRender = typeof window !== 'undefined' ? (window as any).renderMathInElement : undefined;
+      if (typeof autoRender === 'function') {
+        autoRender(cardRef.current, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '$', right: '$', display: false },
+            { left: '\\(', right: '\\)', display: false },
+            { left: '\\[', right: '\\]', display: true }
+          ],
+          throwOnError: false
+        });
+        cleanupScrollables?.();
+        cleanupScrollables = enhanceExamScrollables(cardRef.current);
+        return;
+      }
+      if (attempts++ < 20) {
+        retryTimer = window.setTimeout(run, 150);
+      }
+    };
+
+    run();
+    if (!cleanupScrollables) {
+      cleanupScrollables = enhanceExamScrollables(cardRef.current);
     }
-    return enhanceExamScrollables(cardRef.current);
+    return () => {
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      cleanupScrollables?.();
+    };
   }, [contentHtml, answerHtmlMap]);
 
   const getInitialSelection = () => {
@@ -241,7 +263,7 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
         </div>
       </div>
 
-      <div className="p-3.5 sm:p-6">
+      <div className="p-3.5 sm:p-6 min-w-0 max-w-full">
       <div 
         className="exam-rich-content min-w-0 text-base md:text-lg font-semibold text-gray-800 dark:text-slate-100 mb-4 leading-relaxed whitespace-pre-wrap select-none question-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:mx-auto [&_img]:my-3 [&_p]:inline"
         dangerouslySetInnerHTML={contentHtml}
@@ -257,8 +279,8 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
         </div>
       )}
 
-      {/* Standard options: single_choice, multiple_choice, true_false */}
-      {(question.type === 'mcq' || question.type === 'single_choice' || question.type === 'multiple_choice' || question.type === 'true_false') && (
+      {/* Standard options: mcq, single_choice, multiple_choice, true_false, ordering */}
+      {(!question.type || question.type === 'mcq' || question.type === 'single_choice' || question.type === 'multiple_choice' || question.type === 'true_false' || question.type === 'ordering') && (
         <div className="space-y-3">
           {question.answers.map((answer, optIdx) => {
             const letter = optionLetters[optIdx];
@@ -298,7 +320,7 @@ export default function QuestionCard({ question, index, selectedAnswer, onAnswer
                 }}
                 className={`flex items-center p-4 rounded-xl border-2 transition-all duration-150 select-none cursor-pointer ${optStyle}`}
               >
-                <div className={`w-6 h-6 ${question.type === 'mcq' || question.type === 'single_choice' || question.type === 'true_false' ? 'rounded-full' : 'rounded'} mr-3 flex items-center justify-center font-bold text-xs transition-colors border shrink-0 ${letterStyle}`}>
+                <div className={`w-6 h-6 ${!question.type || question.type === 'mcq' || question.type === 'single_choice' || question.type === 'true_false' || question.type === 'ordering' ? 'rounded-full' : 'rounded'} mr-3 flex items-center justify-center font-bold text-xs transition-colors border shrink-0 ${letterStyle}`}>
                   {letter}
                 </div>
                 <div className="exam-rich-content min-w-0 text-sm md:text-base font-medium flex-1 [&_img]:max-w-full [&_img]:rounded-md [&_img]:my-1" dangerouslySetInnerHTML={answerHtmlMap[answer.id]} />
