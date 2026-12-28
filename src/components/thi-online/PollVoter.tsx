@@ -19,14 +19,26 @@ export default function PollVoter({ initialPoll }: PollVoterProps) {
     } catch (_) {}
   }, [initialPoll?.code]);
 
-  if (!initialPoll || initialPoll.status !== 'active') {
+  if (!initialPoll) {
+    return (
+      <div className="max-w-md mx-auto mt-20 p-8 bg-white dark:bg-slate-900 rounded-3xl shadow-xl text-center border border-gray-100 dark:border-slate-800">
+        <div className="w-20 h-20 mx-auto bg-gray-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-6">
+          <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+        </div>
+        <h2 className="text-2xl font-bold text-gray-800 dark:text-gray-200 mb-2">Không tìm thấy khảo sát</h2>
+        <p className="text-gray-500 dark:text-slate-400">Mã khảo sát không tồn tại hoặc đã bị xóa.</p>
+      </div>
+    );
+  }
+
+  if (initialPoll.status !== 'active') {
     return (
       <div className="max-w-md mx-auto mt-20 p-8 bg-white dark:bg-slate-900 rounded-3xl shadow-xl text-center border border-gray-100 dark:border-slate-800">
         <div className="w-20 h-20 mx-auto bg-gray-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-6">
           <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
         </div>
         <h2 className="text-2xl font-bold text-gray-800 dark:text-gray-200 mb-2">Khảo sát đã kết thúc</h2>
-        <p className="text-gray-500 dark:text-slate-400">Giáo viên đã đóng bình chọn hoặc mã khảo sát không tồn tại.</p>
+        <p className="text-gray-500 dark:text-slate-400">Giáo viên đã đóng bình chọn cho khảo sát này.</p>
       </div>
     );
   }
@@ -55,7 +67,8 @@ export default function PollVoter({ initialPoll }: PollVoterProps) {
         try { localStorage.setItem(`poll_voted_${initialPoll.code}`, '1'); } catch (_) {}
         setVoted(true);
       } else {
-        alert('Khảo sát đã đóng hoặc có lỗi xảy ra.');
+        const errData = await res?.json().catch(() => null);
+        alert(errData?.error || 'Khảo sát đã đóng hoặc có lỗi xảy ra.');
       }
     } catch (err) {
       alert('Lỗi mạng. Vui lòng thử lại.');

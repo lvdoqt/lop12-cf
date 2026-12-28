@@ -5,6 +5,13 @@ export const prerender = false;
 
 // Pre-fill code from query param if provided
 const codeParam = (Astro.url.searchParams.get('code') || '').replace(/[^0-9]/g, '').slice(0, 4);
+const errorParam = Astro.url.searchParams.get('error') || '';
+const initialError =
+  errorParam === 'closed'
+    ? 'Phòng thi đã kết thúc.'
+    : errorParam === 'notfound'
+      ? 'Phòng thi không tồn tại. Vui lòng kiểm tra lại mã phòng.'
+      : '';
 const user = Astro.locals.user;
 const defaultName = (user?.fullname?.trim() || user?.email?.split('@')[0] || '').trim();
 const isAutoFilled = Boolean(user && defaultName);
@@ -29,11 +36,11 @@ const userClassName = user?.class_name?.trim() || '';
         <p class="text-sm text-gray-500 dark:text-slate-400 text-center mb-8">Nhập mã phòng (hoặc quét QR) và tên để bắt đầu làm bài</p>
 
         <!-- Error alert -->
-        <div id="error-alert" class="hidden mb-4 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800/40 rounded-xl text-sm text-red-600 dark:text-red-400 flex items-center gap-2">
+        <div id="error-alert" class={`${initialError ? 'flex' : 'hidden'} mb-4 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800/40 rounded-xl text-sm text-red-600 dark:text-red-400 items-center gap-2`}>
           <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
-          <span id="error-msg"></span>
+          <span id="error-msg">{initialError}</span>
         </div>
 
         <!-- Room info preview -->
@@ -126,9 +133,11 @@ const userClassName = user?.class_name?.trim() || '';
     function showError(msg: string) {
       errorMsg.textContent = msg;
       errorAlert.classList.remove('hidden');
+      errorAlert.classList.add('flex');
     }
     function hideError() {
       errorAlert.classList.add('hidden');
+      errorAlert.classList.remove('flex');
     }
 
     // Safeguard: if SSR didn't fill name (e.g. client-only Supabase session), populate from active auth user
@@ -207,6 +216,10 @@ const userClassName = user?.class_name?.trim() || '';
         const data = await res.json();
         if (!res.ok) {
           showError(data.error || 'Không thể vào phòng thi.');
+          if (res.status === 409) {
+            nameInput.focus();
+            nameInput.select();
+          }
           return;
         }
         // Save participant session per room code (prevents cross-room leakage)

@@ -1,7 +1,7 @@
 ---
 import Layout from '../../../layouts/Layout.astro';
 import PollVoter from '../../../components/thi-online/PollVoter';
-import { pollStore } from '../../../services/mockPollStore';
+import { pollStore } from '../../../services/db';
 import { withBase } from '../../../lib/base';
 
 export const prerender = false;
@@ -10,7 +10,7 @@ const { code } = Astro.params;
 let initialPoll = null;
 
 if (code) {
-  initialPoll = pollStore.getPollByCode(code);
+  initialPoll = await pollStore.getPollByCode(code);
 }
 ---
 

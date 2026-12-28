@@ -19,6 +19,7 @@ interface Props {
     exam_title?: string;
     exam_duration?: number;
     status: 'waiting' | 'active' | 'closed';
+    activated_at?: string | null;
     class_name?: string | null;
   };
   exam: {
@@ -30,6 +31,7 @@ interface Props {
     settings?: ExamSettings | null;
   };
   questions: ExamQ[];
+  initialRemainingSeconds: number;
   preShuffled: boolean;
   preShuffledParticipantId: string;
   initialParticipant: RoomParticipant | null;
@@ -67,6 +69,7 @@ export default function RoomExamView({
   room,
   exam,
   questions: initialQuestions,
+  initialRemainingSeconds,
   preShuffled,
   preShuffledParticipantId,
   initialParticipant,
@@ -75,10 +78,15 @@ export default function RoomExamView({
   const [participant, setParticipant] = useState<RoomParticipant | null>(null);
   const [examQuestions, setExamQuestions] = useState<ExamQ[]>(initialQuestions);
   const [answers, setAnswers] = useState<AnswersMap>({});
-  const [remainingSeconds, setRemainingSeconds] = useState((room.exam_duration ?? exam.duration ?? 90) * 60);
+  const [remainingSeconds, setRemainingSeconds] = useState(
+    Math.max(0, Math.floor(initialRemainingSeconds ?? (room.exam_duration ?? exam.duration ?? 90) * 60))
+  );
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [closingNotice, setClosingNotice] = useState('');
+  const [tabSwitches, setTabSwitches] = useState(0);
+  const [tabWarning, setTabWarning] = useState<number | null>(null);
   const [resultData, setResultData] = useState<{
     score: number;
     maxScore: number;
@@ -93,11 +101,17 @@ export default function RoomExamView({
   const lastReportedCountRef = useRef(-1);
   const startedRef = useRef(false);
   const submittingRef = useRef(false);
+  const phaseRef = useRef<'loading' | 'waiting' | 'exam' | 'result'>('loading');
+  const deadlineMsRef = useRef<number | null>(null);
+  const tabSwitchesRef = useRef(0);
+  const isAwayRef = useRef(false);
+  const lastAwayTimeRef = useRef(0);
   const answersRef = useRef<AnswersMap>({});
   const participantRef = useRef<RoomParticipant | null>(null);
 
   answersRef.current = answers;
   participantRef.current = participant;
+  phaseRef.current = phase;
 
   // Draft key scoped by room code + participant id
   const draftKey = participant ? `room_draft_${room.code}_${participant.id}` : null;
@@ -130,10 +144,19 @@ export default function RoomExamView({
     }
   }, []);
 
-  const beginExam = useCallback((p: RoomParticipant) => {
+  const beginExam = useCallback((p: RoomParticipant, overrideRemainingSeconds?: number) => {
     if (startedRef.current) return;
     startedRef.current = true;
     stopWaitPolling();
+
+    const durationSec = Math.max(1, Math.round((room.exam_duration ?? exam.duration ?? 90) * 60));
+    const startSec =
+      typeof overrideRemainingSeconds === 'number' && Number.isFinite(overrideRemainingSeconds)
+        ? Math.max(0, Math.min(durationSec, Math.floor(overrideRemainingSeconds)))
+        : Math.max(0, Math.min(durationSec, Math.floor(initialRemainingSeconds)));
+
+    deadlineMsRef.current = Date.now() + startSec * 1000;
+    setRemainingSeconds(startSec);
 
     const useServerOrder =
       preShuffled &&
@@ -146,7 +169,25 @@ export default function RoomExamView({
 
     setExamQuestions(prepared);
     setPhase('exam');
-  }, [initialQuestions, preShuffled, preShuffledParticipantId, exam.settings, stopWaitPolling]);
+    if (startSec <= 0) {
+      setTimeout(() => {
+        submitExamRef.current(true);
+      }, 0);
+    }
+  }, [initialQuestions, initialRemainingSeconds, preShuffled, preShuffledParticipantId, exam.settings, exam.duration, room.exam_duration, stopWaitPolling]);
+
+  const handleRoomClosed = useCallback(() => {
+    stopWaitPolling();
+    if (phaseRef.current === 'result') return;
+    if (phaseRef.current === 'exam') {
+      if (!submittingRef.current) {
+        setClosingNotice('Giáo viên đã đóng phòng thi. Hệ thống đang tự động thu và chấm bài của bạn...');
+        submitExamRef.current(true, { fromRoomClose: true });
+      }
+      return;
+    }
+    window.location.href = withBase('/thi-online?error=closed');
+  }, [stopWaitPolling]);
 
   // Indexed questions & counts
   const indexedQuestions = useMemo(() => {
@@ -247,6 +288,9 @@ export default function RoomExamView({
 
     setParticipant(resolved);
     participantRef.current = resolved;
+    const initialTabs = Math.max(0, Number(resolved.tab_switches ?? 0) || 0);
+    tabSwitchesRef.current = initialTabs;
+    setTabSwitches(initialTabs);
 
     if (resolved.submitted_at && resolved.score !== null) {
       setResultData({
@@ -267,11 +311,20 @@ export default function RoomExamView({
     channel
       .on('broadcast', { event: 'room_status' }, ({ payload }) => {
         if (payload?.status === 'active' && !startedRef.current) {
-          beginExam(resolved!);
-        } else if (payload?.status === 'closed' && !submittingRef.current) {
-          stopWaitPolling();
-          alert('Giáo viên đã đóng phòng thi.');
-          window.location.href = withBase('/thi-online');
+          const durationSec = Math.max(1, Math.round((room.exam_duration ?? exam.duration ?? 90) * 60));
+          let nextSec: number | undefined;
+          if (typeof payload?.remainingSeconds === 'number' && Number.isFinite(payload.remainingSeconds)) {
+            nextSec = payload.remainingSeconds;
+          } else if (typeof payload?.activatedAt === 'string') {
+            const actMs = new Date(payload.activatedAt).getTime();
+            if (!Number.isNaN(actMs)) {
+              const elapsedSec = Math.max(0, Math.floor((Date.now() - actMs) / 1000));
+              nextSec = Math.max(0, durationSec - elapsedSec);
+            }
+          }
+          beginExam(resolved!, nextSec ?? durationSec);
+        } else if (payload?.status === 'closed') {
+          handleRoomClosed();
         }
       })
       .subscribe((status) => {
@@ -304,14 +357,16 @@ export default function RoomExamView({
           try {
             const res = await fetch(withBase(`/api/rooms/${room.code}`));
             const data = await res.json().catch(() => null);
-            if (res.ok && data?.room?.status === 'active' && !startedRef.current) {
-              beginExam(resolved!);
+            if (res.status === 410 || data?.room?.status === 'closed') {
+              handleRoomClosed();
               return;
             }
-            if (data?.room?.status === 'closed') {
-              stopWaitPolling();
-              alert('Giáo viên đã đóng phòng thi.');
-              window.location.href = withBase('/thi-online');
+            if (res.ok && data?.room?.status === 'active' && !startedRef.current) {
+              const nextSec =
+                typeof data.room.remaining_seconds === 'number'
+                  ? data.room.remaining_seconds
+                  : undefined;
+              beginExam(resolved!, nextSec);
               return;
             }
           } catch {}
@@ -326,7 +381,7 @@ export default function RoomExamView({
       channel.unsubscribe();
       channelRef.current = null;
     };
-  }, [room.id, room.code, room.status, initialParticipant, beginExam, stopWaitPolling, exam.exam_type, exam.settings, initialQuestions.length]);
+  }, [room.id, room.code, room.status, room.exam_duration, exam.duration, initialParticipant, beginExam, handleRoomClosed, stopWaitPolling, exam.exam_type, exam.settings, initialQuestions.length]);
 
   // Report live progress to teacher
   const reportProgress = useCallback(async (force = false) => {
@@ -339,11 +394,19 @@ export default function RoomExamView({
       const res = await fetch(withBase(`/api/rooms/${room.code}/progress`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ participantId: p.id, answeredCount: count }),
+        body: JSON.stringify({
+          participantId: p.id,
+          answeredCount: count,
+          tabSwitches: tabSwitchesRef.current,
+        }),
       });
+      if (res.status === 410) {
+        handleRoomClosed();
+        return;
+      }
       if (res.ok) lastReportedCountRef.current = count;
     } catch {}
-  }, [room.code]);
+  }, [room.code, handleRoomClosed]);
 
   // Broadcast live progress on answer change
   const handleAnswer = useCallback((questionId: string, value: any) => {
@@ -372,7 +435,7 @@ export default function RoomExamView({
   }, [answeredItems, phase, participant]);
 
   // Submit exam with retry + jittered auto-submit
-  const submitExam = useCallback(async (autoSubmit = false) => {
+  const submitExam = useCallback(async (autoSubmit = false, opts?: { fromRoomClose?: boolean }) => {
     const p = participantRef.current;
     if (!p || submittingRef.current) return;
     submittingRef.current = true;
@@ -380,7 +443,9 @@ export default function RoomExamView({
     setConfirmOpen(false);
     setSubmitError('');
 
-    if (autoSubmit) {
+    if (opts?.fromRoomClose) {
+      await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * 1500)));
+    } else if (autoSubmit) {
       await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * 2500)));
     }
 
@@ -395,6 +460,7 @@ export default function RoomExamView({
           body: JSON.stringify({
             participantId: p.id,
             answers: answersRef.current,
+            tabSwitches: tabSwitchesRef.current,
           }),
         });
         const data = await res.json().catch(() => null);
@@ -411,6 +477,7 @@ export default function RoomExamView({
               score: data.score,
               answeredCount: data.answeredCount ?? answeredItemsRef.current,
               displayName: p.display_name,
+              tabSwitches: tabSwitchesRef.current,
             },
           });
 
@@ -421,11 +488,30 @@ export default function RoomExamView({
             totalCount: data.totalCount ?? data.participant?.total_questions ?? totalItems,
             answeredCount: data.answeredCount ?? answeredItemsRef.current,
           });
+          setClosingNotice('');
+          setPhase('result');
+          setSubmitting(false);
+          return;
+        }
+        if (res.status === 409 && data?.alreadySubmitted && typeof data?.score === 'number') {
+          try {
+            if (draftKey) localStorage.removeItem(draftKey);
+          } catch {}
+          setResultData({
+            score: Number(data.score),
+            maxScore: data.maxScore ?? (exam.exam_type === 'vsat' ? 150 : (exam.settings?.max_score || 10)),
+            correctCount: data.correctCount ?? 0,
+            totalCount: data.totalCount ?? data.participant?.total_questions ?? totalItems,
+            answeredCount: data.answeredCount ?? answeredItemsRef.current,
+          });
+          setClosingNotice('');
           setPhase('result');
           setSubmitting(false);
           return;
         }
         lastError = data?.error || lastError;
+        const nonRetryable = res.status === 400 || res.status === 403 || res.status === 409 || res.status === 410;
+        if (nonRetryable) break;
         const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
         if (!retryable || attempt >= maxRetries) break;
       } catch {
@@ -436,30 +522,40 @@ export default function RoomExamView({
 
     submittingRef.current = false;
     setSubmitting(false);
+    setClosingNotice('');
     setSubmitError(lastError);
   }, [room.code, draftKey, exam.exam_type, exam.settings, totalItems]);
 
   const submitExamRef = useRef(submitExam);
   submitExamRef.current = submitExam;
 
-  // Countdown timer & periodic progress sync
+  // Countdown timer (wall-clock based) & periodic progress/status sync
   useEffect(() => {
     if (phase !== 'exam') return;
 
     const timer = setInterval(() => {
-      setRemainingSeconds(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          submitExamRef.current(true);
-          return 0;
-        }
-        return prev - 1;
-      });
+      const next = deadlineMsRef.current
+        ? Math.max(0, Math.ceil((deadlineMsRef.current - Date.now()) / 1000))
+        : 0;
+      setRemainingSeconds(next);
+      if (next <= 0) {
+        clearInterval(timer);
+        submitExamRef.current(true);
+      }
     }, 1000);
 
-    const progressTimer = setInterval(() => {
+    const progressTimer = setInterval(async () => {
       reportProgress(false);
-    }, 25000 + Math.floor(Math.random() * 5000));
+      if (!realtimeSubscribedRef.current) {
+        try {
+          const res = await fetch(withBase(`/api/rooms/${room.code}`));
+          const data = await res.json().catch(() => null);
+          if (res.status === 410 || data?.room?.status === 'closed') {
+            handleRoomClosed();
+          }
+        } catch {}
+      }
+    }, 18000 + Math.floor(Math.random() * 4000));
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (submittingRef.current) return;
@@ -473,7 +569,71 @@ export default function RoomExamView({
       clearInterval(progressTimer);
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [phase, reportProgress]);
+  }, [phase, room.code, reportProgress, handleRoomClosed]);
+
+  // Tab-switch / window-blur live reporting to teacher during active exam
+  useEffect(() => {
+    if (phase !== 'exam') return;
+
+    const handleLeave = () => {
+      if (submittingRef.current) return;
+      const now = Date.now();
+      if (now - lastAwayTimeRef.current < 800) return;
+
+      if (!isAwayRef.current) {
+        isAwayRef.current = true;
+        lastAwayTimeRef.current = now;
+        const newCount = tabSwitchesRef.current + 1;
+        tabSwitchesRef.current = newCount;
+        setTabSwitches(newCount);
+
+        const p = participantRef.current;
+        if (p) {
+          channelRef.current?.send({
+            type: 'broadcast',
+            event: 'tab_switch',
+            payload: {
+              participantId: p.id,
+              displayName: p.display_name,
+              tabSwitches: newCount,
+            },
+          });
+          fetch(withBase(`/api/rooms/${room.code}/progress`), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            keepalive: true,
+            body: JSON.stringify({
+              participantId: p.id,
+              answeredCount: answeredItemsRef.current,
+              tabSwitches: newCount,
+            }),
+          }).catch(() => {});
+        }
+      }
+    };
+
+    const handleReturn = () => {
+      if (isAwayRef.current) {
+        isAwayRef.current = false;
+        setTabWarning(tabSwitchesRef.current);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') handleLeave();
+      else if (document.visibilityState === 'visible') handleReturn();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('blur', handleLeave);
+    window.addEventListener('focus', handleReturn);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('blur', handleLeave);
+      window.removeEventListener('focus', handleReturn);
+    };
+  }, [phase, room.code]);
 
   const minutes = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
   const seconds = String(remainingSeconds % 60).padStart(2, '0');
@@ -626,6 +786,37 @@ export default function RoomExamView({
           </div>
         </div>
 
+        {closingNotice && (
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-sm font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-3">
+            <svg className="w-5 h-5 animate-spin shrink-0" fill="none" viewBox="0 0 24 24">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+            </svg>
+            <span>{closingNotice}</span>
+          </div>
+        )}
+
+        {tabWarning !== null && (
+          <div className={`p-3.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
+            tabWarning >= 3
+              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+          }`}>
+            <span>
+              ⚠️ Cảnh báo: Bạn vừa rời khỏi màn hình làm bài (lần {tabWarning}). Hệ thống đã báo cáo trực tiếp cho giáo viên.
+            </span>
+            <button
+              type="button"
+              onClick={() => setTabWarning(null)}
+              className={`px-3 py-1 rounded-lg text-xs font-bold text-white shrink-0 ${
+                tabWarning >= 3 ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+              }`}
+            >
+              Đã hiểu
+            </button>
+          </div>
+        )}
+
         {submitError && (
           <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-sm font-semibold text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
             <span>⚠️ {submitError}</span>
@@ -731,6 +922,15 @@ export default function RoomExamView({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 font-medium">
               Đã làm: <strong>{answeredItems}/{totalItems}</strong> câu
             </p>
+            {tabSwitches > 0 && (
+              <div className={`mt-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                tabSwitches >= 3
+                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+              }`}>
+                ⚠️ Rời màn hình: {tabSwitches} lần
+              </div>
+            )}
           </div>
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">

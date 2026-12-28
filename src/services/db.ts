@@ -5924,6 +5924,17 @@ import type { ExamRoom, RoomParticipant } from '../types';
 // ── Mock in-memory fallback ──────────────────────────────────────────────────
 let _examRooms: ExamRoom[] = [];
 let _roomParticipants: RoomParticipant[] = [];
+// In-memory fallback when DB migration for exam_rooms.activated_at hasn't been applied yet
+const _roomActivatedAtFallback = new Map<string, string>();
+// In-memory fallback when DB migration for room_participants.tab_switches hasn't been applied yet
+const _participantTabSwitchesFallback = new Map<string, number>();
+
+function normalizeExamRoom(row: any): ExamRoom {
+  return {
+    ...row,
+    activated_at: row.activated_at ?? _roomActivatedAtFallback.get(row.id) ?? null,
+  } as ExamRoom;
+}
 
 /** Generate a random 4-digit room code */
 function generateRoomCode(): string {
@@ -5962,11 +5973,14 @@ function normalizeRoomParticipant(row: any): RoomParticipant {
   const numScore = row.score === null || row.score === undefined || row.score === ''
     ? null
     : Number(row.score);
+  const rawTabs = row.tab_switches ?? _participantTabSwitchesFallback.get(row.id) ?? 0;
+  const safeTabs = Math.max(0, Math.floor(Number(rawTabs) || 0));
   return {
     ...row,
     score: numScore !== null && !Number.isNaN(numScore) ? numScore : null,
     total_questions: Number(row.total_questions ?? 0),
     answered_count: Number(row.answered_count ?? 0),
+    tab_switches: safeTabs,
   } as RoomParticipant;
 }
 
@@ -6011,6 +6025,7 @@ export const roomStore = {
         class_name: className,
         status: 'waiting',
         created_at: new Date().toISOString(),
+        activated_at: null,
         closed_at: null,
       };
       _examRooms.push(room);
@@ -6047,11 +6062,11 @@ export const roomStore = {
     }
 
     if (error) { console.error('[roomStore.createRoom] error:', error); throw error; }
-    const created: ExamRoom = {
+    const created = normalizeExamRoom({
       ...(data as ExamRoom),
       class_id: (data as any)?.class_id ?? classId,
       class_name: (data as any)?.class_name ?? className,
-    };
+    });
     _roomByCodeCache.set(created.code.toUpperCase(), created, 5_000);
     _roomByIdCache.set(created.id, created, 5_000);
     return created;
@@ -6060,27 +6075,29 @@ export const roomStore = {
   async getRoomByCode(code: string): Promise<ExamRoom | null> {
     const normalized = code.toUpperCase();
     if (isInMockMode()) {
-      return _examRooms.find(r => r.code === normalized) ?? null;
+      const found = _examRooms.find(r => r.code === normalized) ?? null;
+      return found ? normalizeExamRoom(found) : null;
     }
     const client = adminClient();
     if (!client) return null;
     return _roomByCodeCache.getOrLoad(normalized, 5_000, async () => {
       const { data, error } = await client.from('exam_rooms').select('*').eq('code', normalized).single();
       if (error) return null;
-      return data as ExamRoom;
+      return normalizeExamRoom(data);
     });
   },
 
   async getRoomById(id: string): Promise<ExamRoom | null> {
     if (isInMockMode()) {
-      return _examRooms.find(r => r.id === id) ?? null;
+      const found = _examRooms.find(r => r.id === id) ?? null;
+      return found ? normalizeExamRoom(found) : null;
     }
     const client = adminClient();
     if (!client) return null;
     return _roomByIdCache.getOrLoad(id, 5_000, async () => {
       const { data, error } = await client.from('exam_rooms').select('*').eq('id', id).single();
       if (error) return null;
-      return data as ExamRoom;
+      return normalizeExamRoom(data);
     });
   },
 
@@ -6088,7 +6105,8 @@ export const roomStore = {
     if (isInMockMode()) {
       return _examRooms
         .filter(r => r.teacher_id === teacherId)
-        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map(normalizeExamRoom);
     }
     const client = adminClient();
     if (!client) return [];
@@ -6096,21 +6114,47 @@ export const roomStore = {
       .eq('teacher_id', teacherId)
       .order('created_at', { ascending: false });
     if (error) { console.error('[roomStore.getTeacherRooms] error:', error); return []; }
-    return (data || []) as ExamRoom[];
+    return (data || []).map(normalizeExamRoom);
   },
 
   async activateRoom(roomId: string): Promise<ExamRoom | null> {
     if (isInMockMode()) {
       const room = _examRooms.find(r => r.id === roomId);
-      if (room) room.status = 'active';
-      return room ?? null;
+      if (room) {
+        room.status = 'active';
+        if (!room.activated_at) room.activated_at = new Date().toISOString();
+      }
+      return room ? normalizeExamRoom(room) : null;
     }
     const client = adminClient();
     if (!client) return null;
-    const { data, error } = await client.from('exam_rooms')
-      .update({ status: 'active' }).eq('id', roomId).select().single();
-    if (error) { console.error('[roomStore.activateRoom] error:', error); return null; }
-    const updated = data as ExamRoom;
+
+    const existing = await this.getRoomById(roomId);
+    if (existing?.status === 'active' && existing.activated_at) {
+      return existing;
+    }
+    const nowIso = existing?.activated_at || new Date().toISOString();
+
+    let { data, error } = await client.from('exam_rooms')
+      .update({ status: 'active', activated_at: nowIso })
+      .eq('id', roomId)
+      .select()
+      .single();
+
+    if (error && isMissingColumnDbError(error)) {
+      console.warn('[roomStore.activateRoom] activated_at column missing, using in-memory fallback.');
+      _roomActivatedAtFallback.set(roomId, nowIso);
+      const fallback = await client.from('exam_rooms')
+        .update({ status: 'active' })
+        .eq('id', roomId)
+        .select()
+        .single();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
+    if (error || !data) { console.error('[roomStore.activateRoom] error:', error); return null; }
+    const updated = normalizeExamRoom(data);
     _roomByIdCache.set(roomId, updated, 5_000);
     _roomByCodeCache.set(updated.code.toUpperCase(), updated, 5_000);
     return updated;
@@ -6121,17 +6165,21 @@ export const roomStore = {
       const room = _examRooms.find(r => r.id === roomId);
       if (room) {
         room.status = 'closed';
-        room.closed_at = new Date().toISOString();
+        if (!room.closed_at) room.closed_at = new Date().toISOString();
       }
-      return room ?? null;
+      return room ? normalizeExamRoom(room) : null;
     }
     const client = adminClient();
     if (!client) return null;
+
+    const existing = await this.getRoomById(roomId);
+    const closedAt = existing?.closed_at || new Date().toISOString();
+
     const { data, error } = await client.from('exam_rooms')
-      .update({ status: 'closed', closed_at: new Date().toISOString() })
+      .update({ status: 'closed', closed_at: closedAt })
       .eq('id', roomId).select().single();
-    if (error) { console.error('[roomStore.closeRoom] error:', error); return null; }
-    const updated = data as ExamRoom;
+    if (error || !data) { console.error('[roomStore.closeRoom] error:', error); return null; }
+    const updated = normalizeExamRoom(data);
     _roomByIdCache.set(roomId, updated, 5_000);
     _roomByCodeCache.set(updated.code.toUpperCase(), updated, 5_000);
     return updated;
@@ -6143,36 +6191,54 @@ export const roomStore = {
     roomId: string,
     displayName: string,
     totalQuestions: number,
-    userId?: string | null
+    userIdOrOptions?: string | null | { userId?: string | null; existingParticipantId?: string | null }
   ): Promise<RoomParticipant> {
-    const cleanUserId = userId || null;
-    if (isInMockMode()) {
-      const existing = _roomParticipants.find(
-        p => p.room_id === roomId && (
-          (cleanUserId && p.user_id === cleanUserId) ||
-          p.display_name.toLowerCase() === displayName.toLowerCase()
-        )
+    const cleanName = displayName.trim().replace(/\s+/g, ' ');
+    const cleanUserId = typeof userIdOrOptions === 'string'
+      ? (userIdOrOptions || null)
+      : (userIdOrOptions?.userId || null);
+    const existingParticipantId = typeof userIdOrOptions === 'object' && userIdOrOptions !== null
+      ? (userIdOrOptions.existingParticipantId || null)
+      : null;
+
+    const throwNameConflict = (): never => {
+      const err = new Error(
+        `Tên "${cleanName}" đã có người sử dụng trong phòng thi này. Nếu bạn trùng tên, vui lòng thêm Lớp hoặc STT (ví dụ: "${cleanName} - 12A1").`
       );
+      (err as any).code = 'NAME_CONFLICT';
+      throw err;
+    };
+
+    if (isInMockMode()) {
+      let existing: RoomParticipant | undefined;
+      if (cleanUserId) {
+        existing = _roomParticipants.find(p => p.room_id === roomId && p.user_id === cleanUserId);
+      } else if (existingParticipantId) {
+        existing = _roomParticipants.find(p => p.id === existingParticipantId && p.room_id === roomId && !p.user_id);
+      }
       if (existing) {
         if (existing.total_questions === 0 && totalQuestions > 0) {
           existing.total_questions = totalQuestions;
         }
-        if (cleanUserId && !existing.user_id) {
-          existing.user_id = cleanUserId;
-        }
         return existing;
       }
+
+      const nameTaken = _roomParticipants.some(
+        p => p.room_id === roomId && p.display_name.trim().replace(/\s+/g, ' ').toLowerCase() === cleanName.toLowerCase()
+      );
+      if (nameTaken) throwNameConflict();
 
       const participant: RoomParticipant = {
         id: `rp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         room_id: roomId,
         user_id: cleanUserId,
-        display_name: displayName,
+        display_name: cleanName,
         joined_at: new Date().toISOString(),
         submitted_at: null,
         score: null,
         total_questions: totalQuestions,
         answered_count: 0,
+        tab_switches: 0,
       };
       _roomParticipants.push(participant);
       return participant;
@@ -6181,7 +6247,7 @@ export const roomStore = {
     const client = adminClient();
     if (!client) throw new Error('[roomStore.joinRoom] Admin client unavailable.');
 
-    // Check for existing participant (re-join scenario) by user_id first, then display_name
+    // Only allow re-join via authenticated user_id or same-browser httpOnly cookie participantId
     let existingRow: any = null;
     if (cleanUserId) {
       const { data: byUser, error: byUserErr } = await client
@@ -6195,25 +6261,22 @@ export const roomStore = {
       } else if (byUserErr && !isMissingColumnDbError(byUserErr)) {
         console.warn('[roomStore.joinRoom] user_id lookup error:', byUserErr);
       }
-    }
-
-    if (!existingRow) {
-      const { data: byName } = await client
+    } else if (existingParticipantId) {
+      const { data: byId } = await client
         .from('room_participants')
         .select('*')
+        .eq('id', existingParticipantId)
         .eq('room_id', roomId)
-        .ilike('display_name', displayName)
-        .limit(1);
-      if (byName && byName.length > 0) existingRow = byName[0];
+        .maybeSingle();
+      if (byId && !byId.user_id) {
+        existingRow = byId;
+      }
     }
 
     if (existingRow) {
       const patch: Record<string, any> = {};
       if ((!existingRow.total_questions || Number(existingRow.total_questions) === 0) && totalQuestions > 0) {
         patch.total_questions = totalQuestions;
-      }
-      if (cleanUserId && !existingRow.user_id) {
-        patch.user_id = cleanUserId;
       }
       if (Object.keys(patch).length > 0) {
         const { data: patched, error: patchErr } = await client
@@ -6226,27 +6289,26 @@ export const roomStore = {
           _roomParticipantsCache.delete(roomId);
           return normalizeRoomParticipant(patched);
         }
-        if (patchErr && isMissingColumnDbError(patchErr) && patch.total_questions) {
-          const { data: patchedTq } = await client
-            .from('room_participants')
-            .update({ total_questions: patch.total_questions })
-            .eq('id', existingRow.id)
-            .select()
-            .single();
-          if (patchedTq) {
-            _roomParticipantsCache.delete(roomId);
-            return normalizeRoomParticipant(patchedTq);
-          }
-        }
       }
       return normalizeRoomParticipant(existingRow);
+    }
+
+    // Reject duplicate display_name collisions from a different browser/user
+    const { data: conflict } = await client
+      .from('room_participants')
+      .select('id, display_name')
+      .eq('room_id', roomId)
+      .ilike('display_name', cleanName)
+      .limit(1);
+    if (conflict && conflict.length > 0) {
+      throwNameConflict();
     }
 
     const id = `rp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const baseInsert = {
       id,
       room_id: roomId,
-      display_name: displayName,
+      display_name: cleanName,
       total_questions: totalQuestions,
       answered_count: 0,
     };
@@ -6296,56 +6358,139 @@ export const roomStore = {
     });
   },
 
-  async updateProgress(participantId: string, answeredCount: number): Promise<RoomParticipant | null> {
-    if (isInMockMode()) {
-      const p = _roomParticipants.find(p => p.id === participantId);
-      if (p && !p.submitted_at) p.answered_count = answeredCount;
-      return p ?? null;
-    }
-    const client = adminClient();
-    if (!client) return null;
-    // Only update if not yet submitted
-    const { data, error } = await client.from('room_participants')
-      .update({ answered_count: Math.max(0, Math.floor(Number(answeredCount) || 0)) })
-      .eq('id', participantId).is('submitted_at', null)
-      .select().single();
-    if (error) { console.error('[roomStore.updateProgress] error:', error); return null; }
-    const updated = normalizeRoomParticipant(data);
-    if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
-    return updated;
-  },
-
-  async submitParticipant(participantId: string, score: number, answeredCount: number): Promise<RoomParticipant | null> {
-    const safeScore = Math.max(0, Math.min(999.99, Math.round((Number(score) || 0) * 100) / 100));
+  async updateProgress(
+    participantId: string,
+    answeredCount: number,
+    tabSwitches?: number
+  ): Promise<RoomParticipant | null> {
     const safeAnswered = Math.max(0, Math.floor(Number(answeredCount) || 0));
+    const hasTabUpdate = typeof tabSwitches === 'number' && Number.isFinite(tabSwitches);
+    const safeTabs = hasTabUpdate
+      ? Math.max(_participantTabSwitchesFallback.get(participantId) ?? 0, Math.max(0, Math.floor(tabSwitches)))
+      : undefined;
+
     if (isInMockMode()) {
       const p = _roomParticipants.find(p => p.id === participantId);
-      if (p) {
-        p.score = safeScore;
+      if (p && !p.submitted_at) {
         p.answered_count = safeAnswered;
-        p.submitted_at = new Date().toISOString();
+        if (safeTabs !== undefined) {
+          p.tab_switches = Math.max(p.tab_switches ?? 0, safeTabs);
+        }
       }
       return p ?? null;
     }
     const client = adminClient();
     if (!client) return null;
-    const { data, error } = await client.from('room_participants')
-      .update({
-        score: safeScore,
-        answered_count: safeAnswered,
-        submitted_at: new Date().toISOString(),
-      })
-      .eq('id', participantId).select().single();
-    if (error || !data) {
-      console.error('[roomStore.submitParticipant] error:', error);
-      return null;
+
+    const payload: Record<string, any> = { answered_count: safeAnswered };
+    if (safeTabs !== undefined) {
+      payload.tab_switches = safeTabs;
     }
+
+    // Only update if not yet submitted
+    let { data, error } = await client.from('room_participants')
+      .update(payload)
+      .eq('id', participantId).is('submitted_at', null)
+      .select().single();
+
+    if (error && isMissingColumnDbError(error) && safeTabs !== undefined) {
+      console.warn('[roomStore.updateProgress] tab_switches column missing, using in-memory fallback.');
+      _participantTabSwitchesFallback.set(participantId, safeTabs);
+      const fallback = await client.from('room_participants')
+        .update({ answered_count: safeAnswered })
+        .eq('id', participantId).is('submitted_at', null)
+        .select().single();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
+    if (error || !data) { console.error('[roomStore.updateProgress] error:', error); return null; }
     const updated = normalizeRoomParticipant(data);
     if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
     return updated;
   },
 
+  async submitParticipant(
+    participantId: string,
+    score: number,
+    answeredCount: number,
+    tabSwitches?: number
+  ): Promise<{ participant: RoomParticipant; alreadySubmitted: boolean } | null> {
+    const safeScore = Math.max(0, Math.min(999.99, Math.round((Number(score) || 0) * 100) / 100));
+    const safeAnswered = Math.max(0, Math.floor(Number(answeredCount) || 0));
+    const hasTabUpdate = typeof tabSwitches === 'number' && Number.isFinite(tabSwitches);
+    const safeTabs = hasTabUpdate
+      ? Math.max(_participantTabSwitchesFallback.get(participantId) ?? 0, Math.max(0, Math.floor(tabSwitches)))
+      : undefined;
+
+    if (isInMockMode()) {
+      const p = _roomParticipants.find(p => p.id === participantId);
+      if (!p) return null;
+      if (p.submitted_at !== null) {
+        return { participant: p, alreadySubmitted: true };
+      }
+      p.score = safeScore;
+      p.answered_count = safeAnswered;
+      if (safeTabs !== undefined) {
+        p.tab_switches = Math.max(p.tab_switches ?? 0, safeTabs);
+      }
+      p.submitted_at = new Date().toISOString();
+      return { participant: p, alreadySubmitted: false };
+    }
+    const client = adminClient();
+    if (!client) return null;
+
+    const updatePayload: Record<string, any> = {
+      score: safeScore,
+      answered_count: safeAnswered,
+      submitted_at: new Date().toISOString(),
+    };
+    if (safeTabs !== undefined) {
+      updatePayload.tab_switches = safeTabs;
+    }
+
+    let { data, error } = await client.from('room_participants')
+      .update(updatePayload)
+      .eq('id', participantId)
+      .is('submitted_at', null)
+      .select()
+      .maybeSingle();
+
+    if (error && isMissingColumnDbError(error) && safeTabs !== undefined) {
+      console.warn('[roomStore.submitParticipant] tab_switches column missing, using in-memory fallback.');
+      _participantTabSwitchesFallback.set(participantId, safeTabs);
+      const fallback = await client.from('room_participants')
+        .update({
+          score: safeScore,
+          answered_count: safeAnswered,
+          submitted_at: updatePayload.submitted_at,
+        })
+        .eq('id', participantId)
+        .is('submitted_at', null)
+        .select()
+        .maybeSingle();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
+    if (error) {
+      console.error('[roomStore.submitParticipant] error:', error);
+      return null;
+    }
+    if (!data) {
+      const existing = await this.getParticipant(participantId);
+      if (existing && existing.submitted_at !== null) {
+        return { participant: existing, alreadySubmitted: true };
+      }
+      return null;
+    }
+    const updated = normalizeRoomParticipant(data);
+    if (updated?.room_id) _roomParticipantsCache.delete(updated.room_id);
+    return { participant: updated, alreadySubmitted: false };
+  },
+
   async deleteRoom(roomId: string): Promise<{ deleted: boolean; code?: string }> {
+    _roomActivatedAtFallback.delete(roomId);
     if (isInMockMode()) {
       const target = _examRooms.find(r => r.id === roomId);
       if (!target) return { deleted: false };
@@ -7423,5 +7568,353 @@ export const padletStore = {
     };
     note.comments.push(comment);
     return comment;
+  },
+};
+
+// ============================================================================
+// KHẢO SÁT NHANH (POLLS) — Supabase-backed Store (with in-memory mock fallback)
+// Persisted in Supabase tables public.polls / public.poll_votes.
+// ============================================================================
+
+export interface PollOption {
+  id: string;
+  text: string;
+  votes: number;
+}
+
+export interface Poll {
+  id: string;
+  code: string;
+  question: string;
+  options: PollOption[];
+  created_at: string;
+  closed_at?: string | null;
+  status: 'active' | 'closed';
+  created_by: string;
+}
+
+const _mockPolls = new Map<string, Poll>();
+
+function generatePollCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let result = '';
+  for (let i = 0; i < 6; i++) {
+    result += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return result;
+}
+
+function buildPollFromRow(row: any, voteCounts: Map<number, number>): Poll {
+  const rawOptions = Array.isArray(row.options) ? row.options : [];
+  const options: PollOption[] = rawOptions.map((item: any, idx: number) => ({
+    id: typeof item === 'object' && item?.id ? String(item.id) : `opt-${idx}`,
+    text: typeof item === 'string' ? item : String(item?.text ?? ''),
+    votes: voteCounts.get(idx) ?? 0,
+  }));
+  return {
+    id: String(row.id),
+    code: String(row.code).toUpperCase(),
+    question: String(row.question ?? ''),
+    options,
+    created_at: row.created_at || new Date().toISOString(),
+    closed_at: row.closed_at ?? null,
+    status: row.status === 'closed' ? 'closed' : 'active',
+    created_by: String(row.teacher_id ?? row.created_by ?? ''),
+  };
+}
+
+export const pollStore = {
+  async createPoll(question: string, optionsTexts: string[], teacherId: string): Promise<Poll> {
+    const cleanQuestion = String(question ?? '').trim();
+    const cleanOptions = (Array.isArray(optionsTexts) ? optionsTexts : [])
+      .map(t => String(t ?? '').trim())
+      .filter(Boolean);
+
+    if (!cleanQuestion || cleanOptions.length < 2) {
+      throw new Error('Vui lòng nhập câu hỏi và ít nhất 2 lựa chọn hợp lệ.');
+    }
+
+    if (isInMockMode()) {
+      let code = generatePollCode();
+      while (_mockPolls.has(code)) {
+        code = generatePollCode();
+      }
+      const poll: Poll = {
+        id: `poll-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        code,
+        question: cleanQuestion,
+        options: cleanOptions.map((text, i) => ({ id: `opt-${i}`, text, votes: 0 })),
+        created_at: new Date().toISOString(),
+        closed_at: null,
+        status: 'active',
+        created_by: teacherId,
+      };
+      _mockPolls.set(code, poll);
+      return poll;
+    }
+
+    const client = adminClient();
+    if (!client) throw new Error('[pollStore.createPoll] Admin client unavailable.');
+
+    let code = generatePollCode();
+    for (let i = 0; i < 10; i++) {
+      const { data: existing } = await client
+        .from('polls')
+        .select('id')
+        .eq('code', code)
+        .limit(1);
+      if (!existing || existing.length === 0) break;
+      code = generatePollCode();
+    }
+
+    const id = `poll-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const { data, error } = await client
+      .from('polls')
+      .insert([{
+        id,
+        code,
+        teacher_id: teacherId,
+        question: cleanQuestion,
+        options: cleanOptions,
+        status: 'active',
+      }])
+      .select()
+      .single();
+
+    if (error || !data) {
+      console.error('[pollStore.createPoll] error:', error);
+      throw new Error(error?.message || 'Không thể lưu khảo sát vào cơ sở dữ liệu.');
+    }
+
+    return buildPollFromRow(data, new Map());
+  },
+
+  async getPollByCode(code: string): Promise<Poll | null> {
+    const upperCode = String(code ?? '').trim().toUpperCase();
+    if (!upperCode) return null;
+
+    if (isInMockMode()) {
+      return _mockPolls.get(upperCode) || null;
+    }
+
+    const client = adminClient();
+    if (!client) return null;
+
+    const { data: row, error } = await client
+      .from('polls')
+      .select('*')
+      .eq('code', upperCode)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[pollStore.getPollByCode] error:', error);
+      return null;
+    }
+    if (!row) return null;
+
+    const { data: votes, error: votesErr } = await client
+      .from('poll_votes')
+      .select('option_index')
+      .eq('poll_id', row.id);
+
+    if (votesErr) {
+      console.warn('[pollStore.getPollByCode] votes error:', votesErr);
+    }
+
+    const counts = new Map<number, number>();
+    for (const v of votes || []) {
+      const idx = Number((v as any).option_index);
+      if (Number.isInteger(idx) && idx >= 0) {
+        counts.set(idx, (counts.get(idx) ?? 0) + 1);
+      }
+    }
+
+    return buildPollFromRow(row, counts);
+  },
+
+  async getTeacherPolls(teacherId: string, limit = 20): Promise<Poll[]> {
+    if (!teacherId) return [];
+
+    if (isInMockMode()) {
+      return Array.from(_mockPolls.values())
+        .filter(p => p.created_by === teacherId)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .slice(0, limit);
+    }
+
+    const client = adminClient();
+    if (!client) return [];
+
+    const { data: rows, error } = await client
+      .from('polls')
+      .select('*')
+      .eq('teacher_id', teacherId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (error) {
+      console.error('[pollStore.getTeacherPolls] error:', error);
+      return [];
+    }
+    if (!rows || rows.length === 0) return [];
+
+    const pollIds = rows.map((r: any) => r.id);
+    const { data: votes } = await client
+      .from('poll_votes')
+      .select('poll_id, option_index')
+      .in('poll_id', pollIds);
+
+    const voteMap = new Map<string, Map<number, number>>();
+    for (const v of votes || []) {
+      const pid = String((v as any).poll_id);
+      const idx = Number((v as any).option_index);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      let inner = voteMap.get(pid);
+      if (!inner) {
+        inner = new Map<number, number>();
+        voteMap.set(pid, inner);
+      }
+      inner.set(idx, (inner.get(idx) ?? 0) + 1);
+    }
+
+    return rows.map((r: any) => buildPollFromRow(r, voteMap.get(String(r.id)) ?? new Map()));
+  },
+
+  async vote(
+    code: string,
+    optionId: string,
+    voterName?: string | null
+  ): Promise<{ ok: boolean; error?: string }> {
+    const upperCode = String(code ?? '').trim().toUpperCase();
+    const rawOpt = String(optionId ?? '').trim();
+    if (!upperCode || !rawOpt) {
+      return { ok: false, error: 'Thiếu mã khảo sát hoặc lựa chọn.' };
+    }
+
+    if (isInMockMode()) {
+      const poll = _mockPolls.get(upperCode);
+      if (!poll) return { ok: false, error: 'Khảo sát không tồn tại.' };
+      if (poll.status !== 'active') return { ok: false, error: 'Khảo sát đã kết thúc.' };
+      const opt = poll.options.find(o => o.id === rawOpt);
+      if (!opt) return { ok: false, error: 'Lựa chọn không hợp lệ.' };
+      opt.votes += 1;
+      return { ok: true };
+    }
+
+    const client = adminClient();
+    if (!client) return { ok: false, error: 'Không thể kết nối cơ sở dữ liệu.' };
+
+    const { data: row, error } = await client
+      .from('polls')
+      .select('id, status, options')
+      .eq('code', upperCode)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[pollStore.vote] lookup error:', error);
+      return { ok: false, error: 'Không thể kiểm tra khảo sát.' };
+    }
+    if (!row) return { ok: false, error: 'Khảo sát không tồn tại.' };
+    if (row.status !== 'active') return { ok: false, error: 'Khảo sát đã kết thúc.' };
+
+    const rawOptions = Array.isArray(row.options) ? row.options : [];
+    let optionIndex = -1;
+    const optMatch = rawOpt.match(/^opt-(\d+)$/);
+    if (optMatch) {
+      optionIndex = Number(optMatch[1]);
+    } else if (/^\d+$/.test(rawOpt)) {
+      optionIndex = Number(rawOpt);
+    } else {
+      optionIndex = rawOptions.findIndex(
+        (item: any) => typeof item === 'object' && String(item?.id) === rawOpt
+      );
+    }
+
+    if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= rawOptions.length) {
+      return { ok: false, error: 'Lựa chọn không hợp lệ.' };
+    }
+
+    const { error: insErr } = await client.from('poll_votes').insert([{
+      id: `pv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      poll_id: row.id,
+      option_index: optionIndex,
+      voter_name: voterName ? String(voterName).trim().slice(0, 100) : null,
+    }]);
+
+    if (insErr) {
+      console.error('[pollStore.vote] insert error:', insErr);
+      return { ok: false, error: 'Không thể ghi nhận lượt bình chọn. Vui lòng thử lại.' };
+    }
+
+    return { ok: true };
+  },
+
+  async closePoll(code: string, userId: string, isAdmin = false): Promise<boolean> {
+    const upperCode = String(code ?? '').trim().toUpperCase();
+    if (!upperCode) return false;
+
+    if (isInMockMode()) {
+      const poll = _mockPolls.get(upperCode);
+      if (poll && (isAdmin || poll.created_by === userId)) {
+        poll.status = 'closed';
+        poll.closed_at = new Date().toISOString();
+        return true;
+      }
+      return false;
+    }
+
+    const client = adminClient();
+    if (!client) return false;
+
+    const { data: row } = await client
+      .from('polls')
+      .select('id, teacher_id')
+      .eq('code', upperCode)
+      .maybeSingle();
+
+    if (!row || (!isAdmin && row.teacher_id !== userId)) return false;
+
+    const { error } = await client
+      .from('polls')
+      .update({ status: 'closed', closed_at: new Date().toISOString() })
+      .eq('id', row.id);
+
+    if (error) {
+      console.error('[pollStore.closePoll] error:', error);
+      return false;
+    }
+    return true;
+  },
+
+  async deletePoll(code: string, userId: string, isAdmin = false): Promise<boolean> {
+    const upperCode = String(code ?? '').trim().toUpperCase();
+    if (!upperCode) return false;
+
+    if (isInMockMode()) {
+      const poll = _mockPolls.get(upperCode);
+      if (poll && (isAdmin || poll.created_by === userId)) {
+        _mockPolls.delete(upperCode);
+        return true;
+      }
+      return false;
+    }
+
+    const client = adminClient();
+    if (!client) return false;
+
+    const { data: row } = await client
+      .from('polls')
+      .select('id, teacher_id')
+      .eq('code', upperCode)
+      .maybeSingle();
+
+    if (!row || (!isAdmin && row.teacher_id !== userId)) return false;
+
+    const { error } = await client.from('polls').delete().eq('id', row.id);
+    if (error) {
+      console.error('[pollStore.deletePoll] error:', error);
+      return false;
+    }
+    return true;
   },
 };

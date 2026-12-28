@@ -282,6 +282,7 @@ export interface ExamRoom {
   class_name?: string | null;
   status: 'waiting' | 'active' | 'closed';
   created_at: string;
+  activated_at?: string | null;
   closed_at: string | null;
 }
 
@@ -430,6 +431,15 @@ export interface RoomParticipant {
   score: number | null;
   total_questions: number;
   answered_count: number; // how many questions answered so far
+  tab_switches?: number;
+}
+
+export interface RoomClassMember {
+  user_id: string;
+  fullname: string;
+  email?: string;
+  sbd?: string | null;
+  class_name?: string | null;
 }
 
 // ── Class Management (Quản lý lớp học) ────────────────────────────────────────

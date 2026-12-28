@@ -935,3 +935,24 @@ export function gradeExamAnswers(
     irtItems,
   };
 }
+
+// ── Virtual Exam Room Timer Constants & Helpers ──────────────────────────────
+export const ROOM_SUBMIT_TIME_GRACE_MS = 120_000;
+export const ROOM_CLOSE_COLLECT_GRACE_MS = 35_000;
+
+export function computeRoomRemainingSeconds(
+  room: { status: string; activated_at?: string | null; exam_duration?: number | null },
+  fallbackStartIso?: string | null,
+  examDurationMinutes?: number | null,
+  nowMs = Date.now()
+): number {
+  const durationMin = Math.max(1, Number(examDurationMinutes || room.exam_duration || 90));
+  const durationSec = Math.round(durationMin * 60);
+  if (room.status === 'waiting') return durationSec;
+  const startIso = room.activated_at || fallbackStartIso || null;
+  if (!startIso) return durationSec;
+  const startMs = new Date(startIso).getTime();
+  if (Number.isNaN(startMs)) return durationSec;
+  const elapsedSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  return Math.max(0, durationSec - elapsedSec);
+}

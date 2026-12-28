@@ -1,7 +1,8 @@
 ---
 import Layout from '../../../layouts/Layout.astro';
 import LiveDashboard from '../../../components/giao-vien/LiveDashboard';
-import { roomStore } from '../../../services/db';
+import { db, roomStore } from '../../../services/db';
+import type { RoomClassMember } from '../../../types';
 import { withBase } from '../../../lib/base';
 
 export const prerender = false;
@@ -25,7 +26,20 @@ if (room.teacher_id !== user.id && user.role !== 'admin') {
   return Astro.redirect(withBase('/giao-vien/phong-thi?error=forbidden'));
 }
 
-const participants = await roomStore.getParticipants(room.id);
+const [participants, rawMembers] = await Promise.all([
+  roomStore.getParticipants(room.id),
+  room.class_id ? db.getClassMembers(room.class_id) : Promise.resolve([]),
+]);
+
+const classMembers: RoomClassMember[] = rawMembers
+  .filter(m => m.user && (!m.user.role || m.user.role === 'student'))
+  .map(m => ({
+    user_id: m.user_id,
+    fullname: m.user?.fullname?.trim() || m.user?.email?.split('@')[0] || 'Học sinh',
+    email: m.user?.email,
+    sbd: m.user?.sbd,
+    class_name: m.user?.class_name,
+  }));
 ---
 
 <Layout title={`Trực tiếp phòng thi: ${room.code} - Lớp 12 LMS`} showSidebar={true}>
@@ -35,6 +49,7 @@ const participants = await roomStore.getParticipants(room.id);
       roomId={room.id}
       initialRoom={room}
       initialParticipants={participants}
+      initialClassMembers={classMembers}
     />
   </div>
 </Layout>

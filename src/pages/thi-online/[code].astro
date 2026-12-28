@@ -3,7 +3,7 @@ import Layout from '../../layouts/Layout.astro';
 import RoomExamView from '../../components/thi-online/RoomExamView';
 import { roomStore, db } from '../../services/db';
 import { uuidToSeed, mulberry32 } from '../../lib/random';
-import { buildShuffledExam, sanitizeQuestionsForClient } from '../../lib/exam';
+import { buildShuffledExam, computeRoomRemainingSeconds, sanitizeQuestionsForClient } from '../../lib/exam';
 import { withBase } from '../../lib/base';
 
 export const prerender = false;
@@ -13,12 +13,8 @@ if (!code) return Astro.redirect(withBase('/thi-online'));
 
 const room = await roomStore.getRoomByCode(code.toUpperCase());
 if (!room) return Astro.redirect(withBase('/thi-online?error=notfound'));
-if (room.status === 'closed') return Astro.redirect(withBase('/thi-online?error=closed'));
 
-const cookieParticipantId =
-  Astro.cookies.get(`room_participant_${room.code}`)?.value ||
-  Astro.url.searchParams.get('pid') ||
-  '';
+const cookieParticipantId = Astro.cookies.get(`room_participant_${room.code}`)?.value || '';
 
 const [exam, allQuestions, candidateParticipant] = await Promise.all([
   db.getExamById(room.exam_id),
@@ -26,10 +22,23 @@ const [exam, allQuestions, candidateParticipant] = await Promise.all([
   cookieParticipantId ? roomStore.getParticipant(cookieParticipantId) : Promise.resolve(null),
 ]);
 
+const currentUserId = Astro.locals.user?.id || null;
 const initialParticipant =
-  candidateParticipant && candidateParticipant.room_id === room.id
+  candidateParticipant &&
+  candidateParticipant.room_id === room.id &&
+  (!candidateParticipant.user_id || !currentUserId || candidateParticipant.user_id === currentUserId)
     ? candidateParticipant
     : null;
+
+if (room.status === 'closed' && !initialParticipant?.submitted_at) {
+  return Astro.redirect(withBase('/thi-online?error=closed'));
+}
+
+const initialRemainingSeconds = computeRoomRemainingSeconds(
+  room,
+  initialParticipant?.joined_at ?? null,
+  exam?.duration ?? room.exam_duration ?? 90
+);
 
 let preparedQuestions = allQuestions;
 let preShuffled = false;
@@ -51,6 +60,7 @@ const questionsForClient = sanitizeQuestionsForClient(preparedQuestions);
       exam_title: room.exam_title,
       exam_duration: room.exam_duration,
       status: room.status,
+      activated_at: room.activated_at ?? null,
       class_name: room.class_name ?? null,
     }}
     exam={{
@@ -62,6 +72,7 @@ const questionsForClient = sanitizeQuestionsForClient(preparedQuestions);
       settings: exam?.settings ?? null,
     }}
     questions={questionsForClient}
+    initialRemainingSeconds={initialRemainingSeconds}
     preShuffled={preShuffled}
     preShuffledParticipantId={initialParticipant?.id || ''}
     initialParticipant={initialParticipant}

@@ -1,16 +1,23 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { withBase } from '../../lib/base';
+import type { Poll } from '../../services/db';
 import { PadletRichContent } from './padlet/PadletRichContent';
 
 function hasRichSyntax(text: string): boolean {
   return /\$|\\\(|\\\[|!\[[^\]]*\]\([^)]+\)/.test(text);
 }
 
-export default function PollManager() {
+interface PollManagerProps {
+  initialPolls?: Poll[];
+}
+
+export default function PollManager({ initialPolls = [] }: PollManagerProps) {
   const [question, setQuestion] = useState('');
   const [options, setOptions] = useState<string[]>(['', '']);
-  const [poll, setPoll] = useState<any>(null);
+  const [poll, setPoll] = useState<Poll | null>(null);
+  const [recentPolls, setRecentPolls] = useState<Poll[]>(initialPolls);
   const [isCreating, setIsCreating] = useState(false);
+  const [deletingCode, setDeletingCode] = useState<string | null>(null);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadTarget, setUploadTarget] = useState<'question' | number>('question');
@@ -32,8 +39,9 @@ export default function PollManager() {
       try {
         const res = await fetch(withBase(`/api/giao-vien/polls/${code}`));
         if (res.ok) {
-          const data = await res.json();
+          const data: Poll = await res.json();
           setPoll(data);
+          setRecentPolls(prev => prev.map(p => (p.code === data.code ? data : p)));
           lastFetchedAt = Date.now();
         }
       } catch (err) {
@@ -181,11 +189,14 @@ export default function PollManager() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: question.trim(), options: validOptions })
       });
-      if (res.ok) {
-        const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
         setPoll(data);
+        setRecentPolls(prev => [data, ...prev.filter(p => p.code !== data.code)]);
+        setQuestion('');
+        setOptions(['', '']);
       } else {
-        alert('Có lỗi xảy ra');
+        alert(data?.error || 'Có lỗi xảy ra khi tạo khảo sát.');
       }
     } catch (err) {
       alert('Lỗi mạng');
@@ -196,18 +207,46 @@ export default function PollManager() {
   const closePoll = async () => {
     if (!poll) return;
     try {
-      await fetch(withBase(`/api/giao-vien/polls/${poll.code}`), {
+      const res = await fetch(withBase(`/api/giao-vien/polls/${poll.code}`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'close' })
       });
-      setPoll({ ...poll, status: 'closed' });
-    } catch (err) {}
+      if (res.ok) {
+        const updated: Poll = { ...poll, status: 'closed' };
+        setPoll(updated);
+        setRecentPolls(prev => prev.map(p => (p.code === updated.code ? updated : p)));
+      } else {
+        alert('Không thể đóng khảo sát.');
+      }
+    } catch (err) {
+      alert('Lỗi kết nối khi đóng khảo sát.');
+    }
+  };
+
+  const deletePoll = async (code: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!confirm(`Xóa khảo sát ${code}? Toàn bộ lượt bình chọn sẽ bị xóa.`)) return;
+    setDeletingCode(code);
+    try {
+      const res = await fetch(withBase(`/api/giao-vien/polls/${code}`), { method: 'DELETE' });
+      if (res.ok) {
+        setRecentPolls(prev => prev.filter(p => p.code !== code));
+        if (poll?.code === code) setPoll(null);
+      } else {
+        alert('Không thể xóa khảo sát.');
+      }
+    } catch {
+      alert('Lỗi kết nối khi xóa khảo sát.');
+    } finally {
+      setDeletingCode(null);
+    }
   };
 
   if (!poll) {
     return (
-      <div className="max-w-3xl mx-auto bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+      <div className="max-w-3xl mx-auto space-y-6">
+        <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
         <input
           ref={fileInputRef}
           type="file"
@@ -320,6 +359,56 @@ export default function PollManager() {
             {isCreating ? 'Đang tạo...' : '🚀 Bắt đầu khảo sát'}
           </button>
         </div>
+        </div>
+
+        {recentPolls.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+            <h3 className="text-sm font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-3">
+              Khảo sát gần đây ({recentPolls.length})
+            </h3>
+            <div className="space-y-2">
+              {recentPolls.map((item) => {
+                const count = item.options.reduce((sum, o) => sum + o.votes, 0);
+                return (
+                  <div
+                    key={item.code}
+                    onClick={() => setPoll(item)}
+                    className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-gray-200 dark:border-slate-800 hover:border-pink-300 dark:hover:border-pink-700 cursor-pointer transition"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm text-gray-900 dark:text-white truncate">{item.question.replace(/!\[[^\]]*\]\([^)]+\)/g, '[Ảnh]').trim() || 'Câu hỏi hình ảnh'}</p>
+                      <p className="text-xs text-gray-400 dark:text-slate-500 mt-0.5 flex items-center gap-2">
+                        <span className="font-mono font-bold text-pink-600 dark:text-pink-400">{item.code}</span>
+                        <span>•</span>
+                        <span>{count} lượt chọn</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        item.status === 'active'
+                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
+                          : 'bg-gray-100 text-gray-500 dark:bg-slate-800 dark:text-slate-400'
+                      }`}>
+                        {item.status === 'active' ? 'Đang mở' : 'Đã đóng'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => deletePoll(item.code, e)}
+                        disabled={deletingCode === item.code}
+                        title="Xóa khảo sát"
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -330,7 +419,24 @@ export default function PollManager() {
 
   return (
     <div className="max-w-5xl mx-auto bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-6 md:p-8 shadow-sm font-sans flex flex-col items-center">
-      
+      <div className="w-full flex items-center justify-between gap-3 mb-4">
+        <button
+          type="button"
+          onClick={() => setPoll(null)}
+          className="text-xs font-bold px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 transition"
+        >
+          ← Quay lại danh sách / Tạo mới
+        </button>
+        <button
+          type="button"
+          onClick={() => deletePoll(poll.code)}
+          disabled={deletingCode === poll.code}
+          className="text-xs font-bold px-3 py-1.5 rounded-xl text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30 transition disabled:opacity-50"
+        >
+          {deletingCode === poll.code ? 'Đang xóa...' : 'Xóa khảo sát'}
+        </button>
+      </div>
+
       {poll.status === 'active' && (
         <div className="animate-pulse flex items-center gap-2 px-3 py-1 bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400 rounded-full font-bold text-sm mb-6">
           <span className="w-2 h-2 rounded-full bg-rose-500"></span> Đang diễn ra

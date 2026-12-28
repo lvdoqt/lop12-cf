@@ -1,6 +1,7 @@
 ---
 import Layout from '../../../layouts/Layout.astro';
 import PollManager from '../../../components/giao-vien/PollManager';
+import { pollStore } from '../../../services/db';
 import { withBase } from '../../../lib/base';
 
 export const prerender = false;
@@ -9,6 +10,8 @@ const user = Astro.locals.user;
 if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
   return Astro.redirect(withBase('/dashboard'));
 }
+
+const initialPolls = await pollStore.getTeacherPolls(user.id);
 ---
 
 <Layout title="Khảo sát nhanh (Poll) — Công cụ giảng dạy">
@@ -39,7 +42,7 @@ if (!user || (user.role !== 'teacher' && user.role !== 'admin')) {
 
     <!-- Poll component -->
     <div class="mt-8">
-      <PollManager client:load />
+      <PollManager client:load initialPolls={initialPolls} />
     </div>
   </div>
 </Layout>

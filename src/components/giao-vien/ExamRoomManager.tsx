@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { supabase } from '../../lib/supabase';
 import { withBase } from '../../lib/base';
 import { SAMPLE_ROOM_EXAM_JSON } from '../../lib/exam-json-import';
+import type { RoomClassMember } from '../../types';
 
 interface ExamRoom {
   id: string;
@@ -16,12 +18,33 @@ interface ExamRoom {
 
 interface Participant {
   id: string;
+  user_id?: string | null;
   display_name: string;
   joined_at: string;
   submitted_at: string | null;
   score: number | null;
   total_questions: number;
   answered_count: number;
+  tab_switches?: number;
+}
+
+function normalizeName(s: string): string {
+  return s.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isMemberPresent(member: RoomClassMember, participants: Participant[]): boolean {
+  const normFull = normalizeName(member.fullname);
+  return participants.some(p => {
+    if (p.user_id && member.user_id && p.user_id === member.user_id) return true;
+    const normDisp = normalizeName(p.display_name);
+    if (!normFull) return false;
+    return (
+      normDisp === normFull ||
+      normDisp.startsWith(`${normFull} `) ||
+      normDisp.startsWith(`${normFull}-`) ||
+      normDisp.startsWith(`${normFull}(`)
+    );
+  });
 }
 
 interface TeacherClassOption {
@@ -113,6 +136,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
   const [examList, setExamList] = useState<ExamOption[]>(initialExams);
   const [activeRoom, setActiveRoom] = useState<ExamRoom | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
+  const [classMembers, setClassMembers] = useState<RoomClassMember[]>([]);
 
   // Create mode: existing exam vs paste JSON
   const [createMode, setCreateMode] = useState<'existing' | 'json'>('existing');
@@ -132,9 +156,46 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
   const [showQrModal, setShowQrModal] = useState(false);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const postCloseTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inFlightRef = useRef(false);
   const lastFetchedAtRef = useRef<number>(Date.now());
+
+  const clearPostCloseTimers = useCallback(() => {
+    postCloseTimersRef.current.forEach(t => clearTimeout(t));
+    postCloseTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPostCloseTimers();
+    };
+  }, [clearPostCloseTimers]);
+
+  const broadcastRoomStatus = useCallback((code: string, payload: Record<string, any>) => {
+    let cleaned = false;
+    const ch = supabase.channel(`room:${code}`);
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      ch.unsubscribe();
+    };
+    const safetyTimer = setTimeout(cleanup, 4000);
+    ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        ch.send({
+          type: 'broadcast',
+          event: 'room_status',
+          payload,
+        }).finally(() => {
+          setTimeout(() => {
+            clearTimeout(safetyTimer);
+            cleanup();
+          }, 500);
+        });
+      }
+    });
+  }, []);
 
   const jsonPreview = useMemo(() => previewJsonStatus(jsonText), [jsonText]);
 
@@ -152,6 +213,9 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
       if (res.ok) {
         const data = await res.json();
         setParticipants(data.participants || []);
+        if (Array.isArray(data.classMembers)) {
+          setClassMembers(data.classMembers);
+        }
         if (data.room) {
           setActiveRoom(prev => prev && prev.id === room.id ? { ...prev, status: data.room.status } : prev);
         }
@@ -164,6 +228,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
   }, []);
 
   useEffect(() => {
+    clearPostCloseTimers();
     if (!activeRoom) return;
     pollParticipants(activeRoom);
 
@@ -182,7 +247,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
       if (pollRef.current) clearInterval(pollRef.current);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeRoom?.id, activeRoom?.status, pollParticipants]);
+  }, [activeRoom?.id, activeRoom?.status, pollParticipants, clearPostCloseTimers]);
 
   function handleJsonFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -291,16 +356,32 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
       const data = await res.json();
       setActiveRoom(data.room);
       setRooms(prev => prev.map(r => r.id === data.room.id ? data.room : r));
+      broadcastRoomStatus(room.code, {
+        status: 'active',
+        activatedAt: data.room?.activated_at ?? new Date().toISOString(),
+      });
     }
   }
 
   async function closeRoom(room: ExamRoom) {
-    if (!confirm('Đóng phòng thi? Học sinh đang làm bài sẽ không thể tiếp tục.')) return;
+    if (!confirm('Đóng phòng thi và tự động thu bài của tất cả học sinh đang làm?')) return;
     const res = await fetch(withBase(`/api/giao-vien/rooms?id=${room.id}`), { method: 'DELETE' });
     if (res.ok) {
       const data = await res.json();
       setActiveRoom(data.room);
       setRooms(prev => prev.map(r => r.id === data.room.id ? data.room : r));
+      broadcastRoomStatus(room.code, {
+        status: 'closed',
+        autoSubmit: true,
+        closedAt: data.room?.closed_at ?? new Date().toISOString(),
+      });
+      showToast('Đã đóng phòng thi. Đang tự động thu bài của học sinh còn đang làm...');
+      clearPostCloseTimers();
+      postCloseTimersRef.current = [3000, 8000, 16000].map(delay =>
+        setTimeout(() => {
+          pollParticipants(data.room);
+        }, delay)
+      );
     }
   }
 
@@ -324,6 +405,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
       if (activeRoom?.id === room.id) {
         setActiveRoom(null);
         setParticipants([]);
+        setClassMembers([]);
         setShowQrModal(false);
       }
       showToast(`Đã xóa phòng thi ${room.code}.`);
@@ -352,8 +434,8 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
   }
 
   function exportCSV(room: ExamRoom) {
-    const headers = ['STT', 'Họ và tên', 'Trạng thái', 'Số câu đã làm', 'Tổng số câu', 'Điểm số', 'Thời gian nộp'];
-    const rows = participants.map((p, idx) => {
+    const headers = ['STT', 'Họ và tên', 'Trạng thái', 'Số câu đã làm', 'Tổng số câu', 'Số lần chuyển tab', 'Điểm số', 'Thời gian nộp'];
+    const rows: (string | number)[][] = participants.map((p, idx) => {
       const score = parseScore(p.score);
       return [
         idx + 1,
@@ -361,10 +443,25 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
         p.submitted_at ? 'Đã nộp bài' : 'Đang làm bài',
         p.answered_count,
         p.total_questions,
+        p.tab_switches ?? 0,
         score !== null ? score.toFixed(2) : '',
         p.submitted_at ? formatTime(p.submitted_at) : '',
       ];
     });
+    if (absentMembers.length > 0) {
+      absentMembers.forEach((m, idx) => {
+        rows.push([
+          participants.length + idx + 1,
+          `"${m.fullname.replace(/"/g, '""')}"`,
+          'Chưa vào phòng (Vắng)',
+          0,
+          '',
+          0,
+          '',
+          '',
+        ]);
+      });
+    }
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -379,6 +476,11 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
 
   const submitted = participants.filter(p => p.submitted_at).length;
   const inProgress = participants.filter(p => !p.submitted_at).length;
+  const flaggedCount = participants.filter(p => (p.tab_switches ?? 0) > 0).length;
+  const absentMembers = useMemo(
+    () => classMembers.filter(m => !isMemberPresent(m, participants)),
+    [classMembers, participants]
+  );
   const validScores = participants.map(p => parseScore(p.score)).filter((s): s is number => s !== null);
   const avgScore = validScores.length > 0
     ? (validScores.reduce((sum, s) => sum + s, 0) / validScores.length).toFixed(2)
@@ -415,7 +517,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
                   </span>
                 )}
                 <button
-                  onClick={() => { setActiveRoom(null); setParticipants([]); setShowQrModal(false); }}
+                  onClick={() => { setActiveRoom(null); setParticipants([]); setClassMembers([]); setShowQrModal(false); }}
                   className="text-xs font-semibold text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 transition"
                 >
                   ← Quay lại danh sách
@@ -510,7 +612,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                 </svg>
-                Đóng phòng
+                Đóng phòng & Thu bài
               </button>
             )}
             <button
@@ -529,9 +631,9 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
         {/* Stats row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
-            { label: 'Đã tham gia', value: participants.length, color: 'text-blue-600 dark:text-blue-400' },
+            { label: classMembers.length > 0 ? `Đã vào (${absentMembers.length} vắng)` : 'Đã tham gia', value: classMembers.length > 0 ? `${participants.length}/${classMembers.length}` : participants.length, color: 'text-blue-600 dark:text-blue-400' },
             { label: 'Đang làm', value: inProgress, color: 'text-amber-600 dark:text-amber-400' },
-            { label: 'Đã nộp', value: submitted, color: 'text-emerald-600 dark:text-emerald-400' },
+            { label: flaggedCount > 0 ? `Đã nộp (${flaggedCount} rời tab)` : 'Đã nộp', value: submitted, color: 'text-emerald-600 dark:text-emerald-400' },
             { label: 'Điểm TB', value: avgScore ?? '—', color: 'text-violet-600 dark:text-violet-400' },
           ].map(s => (
             <div key={s.label} className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl p-4 text-center shadow-sm">
@@ -566,6 +668,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
                     <th className="px-5 py-3 font-semibold text-gray-600 dark:text-slate-400">Học sinh</th>
                     <th className="px-5 py-3 font-semibold text-gray-600 dark:text-slate-400">Tiến độ</th>
                     <th className="px-5 py-3 font-semibold text-gray-600 dark:text-slate-400">Trạng thái</th>
+                    <th className="px-5 py-3 font-semibold text-gray-600 dark:text-slate-400 text-center">Chuyển tab</th>
                     <th className="px-5 py-3 font-semibold text-gray-600 dark:text-slate-400 text-right">Điểm</th>
                   </tr>
                 </thead>
@@ -573,6 +676,7 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
                   {participants.map((p, i) => {
                     const pct = p.total_questions > 0 ? Math.min(100, Math.round((p.answered_count / p.total_questions) * 100)) : 0;
                     const score = parseScore(p.score);
+                    const tabs = p.tab_switches ?? 0;
                     return (
                       <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/30 transition-colors">
                         <td className="px-5 py-3.5 text-gray-400 dark:text-slate-500 font-mono text-xs">{i + 1}</td>
@@ -609,6 +713,19 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
                             </span>
                           )}
                         </td>
+                        <td className="px-5 py-3.5 text-center">
+                          {tabs >= 3 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 whitespace-nowrap">
+                              🚨 {tabs} lần
+                            </span>
+                          ) : tabs > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 whitespace-nowrap">
+                              ⚠️ {tabs} lần
+                            </span>
+                          ) : (
+                            <span className="text-xs text-gray-300 dark:text-slate-600 font-mono">0</span>
+                          )}
+                        </td>
                         <td className="px-5 py-3.5 text-right font-bold tabular-nums">
                           {score !== null ? (
                             <span className="text-emerald-600 dark:text-emerald-400">{score.toFixed(2)}</span>
@@ -624,6 +741,38 @@ export default function ExamRoomManager({ exams: initialExams, teacherRooms: ini
             </div>
           )}
         </div>
+
+        {/* Absent class members summary */}
+        {classMembers.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/50 rounded-2xl p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="font-bold text-gray-900 dark:text-white text-sm flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-indigo-500" />
+                Điểm danh lớp {activeRoom.class_name || ''}
+              </h3>
+              <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                Có mặt {classMembers.length - absentMembers.length}/{classMembers.length} · Chưa vào: {absentMembers.length}
+              </span>
+            </div>
+            {absentMembers.length === 0 ? (
+              <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                ✓ Tất cả học sinh trong lớp đã vào phòng thi!
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {absentMembers.map(m => (
+                  <span
+                    key={m.user_id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/40"
+                  >
+                    {m.fullname}
+                    {m.sbd ? <span className="text-[10px] opacity-70">({m.sbd})</span> : null}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Fullscreen QR Modal */}
         {showQrModal && (

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import type { ExamRoom, RoomParticipant } from '../../types';
+import type { ExamRoom, RoomClassMember, RoomParticipant } from '../../types';
 import { supabase } from '../../lib/supabase';
 import { withBase } from '../../lib/base';
 
@@ -7,6 +7,26 @@ interface Props {
   roomId: string;
   initialRoom: ExamRoom;
   initialParticipants: RoomParticipant[];
+  initialClassMembers?: RoomClassMember[];
+}
+
+function normalizeName(s: string): string {
+  return s.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isMemberPresent(member: RoomClassMember, participants: RoomParticipant[]): boolean {
+  const normFull = normalizeName(member.fullname);
+  return participants.some(p => {
+    if (p.user_id && member.user_id && p.user_id === member.user_id) return true;
+    const normDisp = normalizeName(p.display_name);
+    if (!normFull) return false;
+    return (
+      normDisp === normFull ||
+      normDisp.startsWith(`${normFull} `) ||
+      normDisp.startsWith(`${normFull}-`) ||
+      normDisp.startsWith(`${normFull}(`)
+    );
+  });
 }
 
 function formatTime(iso: string | null) {
@@ -18,28 +38,37 @@ function formatTime(iso: string | null) {
   }
 }
 
-export default function LiveDashboard({ roomId, initialRoom, initialParticipants }: Props) {
+export default function LiveDashboard({ roomId, initialRoom, initialParticipants, initialClassMembers = [] }: Props) {
   const [room, setRoom] = useState<ExamRoom>(initialRoom);
   const [participants, setParticipants] = useState<RoomParticipant[]>(initialParticipants);
-  const [filter, setFilter] = useState<'all' | 'doing' | 'submitted'>('all');
+  const [classMembers, setClassMembers] = useState<RoomClassMember[]>(initialClassMembers);
+  const [filter, setFilter] = useState<'all' | 'doing' | 'submitted' | 'flagged' | 'absent'>('all');
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<'name' | 'progress' | 'score' | 'time'>('progress');
+  const [sortBy, setSortBy] = useState<'name' | 'progress' | 'score' | 'time' | 'tab_switches'>('progress');
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
-  const [recentEvents, setRecentEvents] = useState<{ id: string; text: string; time: string; type: 'join' | 'submit' | 'progress' }[]>([]);
+  const [recentEvents, setRecentEvents] = useState<{ id: string; text: string; time: string; type: 'join' | 'submit' | 'progress' | 'alert' }[]>([]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const syncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const postCloseTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const inFlightRef = useRef(false);
   const lastFetchedAtRef = useRef<number>(Date.now());
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
-  const addEvent = useCallback((text: string, type: 'join' | 'submit' | 'progress') => {
+  useEffect(() => {
+    return () => {
+      postCloseTimersRef.current.forEach(t => clearTimeout(t));
+      postCloseTimersRef.current = [];
+    };
+  }, []);
+
+  const addEvent = useCallback((text: string, type: 'join' | 'submit' | 'progress' | 'alert') => {
     const time = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     setRecentEvents(prev => [{ id: Math.random().toString(), text, time, type }, ...prev.slice(0, 19)]);
   }, []);
@@ -54,6 +83,9 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
         const data = await res.json();
         if (data.participants) {
           setParticipants(data.participants);
+        }
+        if (Array.isArray(data.classMembers)) {
+          setClassMembers(data.classMembers);
         }
         if (data.room) {
           setRoom(prev => ({ ...prev, status: data.room.status }));
@@ -108,8 +140,24 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
           );
         }
       })
+      .on('broadcast', { event: 'tab_switch' }, (payload) => {
+        const { participantId, displayName, tabSwitches } = payload.payload || {};
+        const count = Math.max(0, Math.floor(Number(tabSwitches) || 0));
+        if (participantId) {
+          setParticipants(prev =>
+            prev.map(p => {
+              if (p.id === participantId) {
+                return { ...p, tab_switches: Math.max(p.tab_switches ?? 0, count) };
+              }
+              return p;
+            })
+          );
+        }
+        const name = displayName || 'Một học sinh';
+        addEvent(`⚠️ "${name}" vừa chuyển tab / rời màn hình (lần ${count})`, 'alert');
+      })
       .on('broadcast', { event: 'submitted' }, (payload) => {
-        const { participantId, score, answeredCount, displayName } = payload.payload || {};
+        const { participantId, score, answeredCount, displayName, tabSwitches } = payload.payload || {};
         if (participantId) {
           setParticipants(prev =>
             prev.map(p => {
@@ -118,6 +166,9 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
                   ...p,
                   score: typeof score === 'number' ? score : p.score,
                   answered_count: typeof answeredCount === 'number' ? answeredCount : p.answered_count,
+                  tab_switches: typeof tabSwitches === 'number'
+                    ? Math.max(p.tab_switches ?? 0, tabSwitches)
+                    : p.tab_switches,
                   submitted_at: new Date().toISOString(),
                 };
               }
@@ -199,7 +250,10 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
         channelRef.current?.send({
           type: 'broadcast',
           event: 'room_status',
-          payload: { status: 'active' },
+          payload: {
+            status: 'active',
+            activatedAt: data.room?.activated_at ?? new Date().toISOString(),
+          },
         });
         addEvent('Giáo viên đã kích hoạt bắt đầu bài thi', 'progress');
       }
@@ -208,20 +262,30 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
   }
 
   async function handleCloseRoom() {
-    if (!confirm('Bạn có chắc chắn muốn đóng phòng thi? Học sinh sẽ không thể làm bài tiếp.')) return;
+    if (!confirm('Đóng phòng thi và tự động thu bài của tất cả học sinh đang làm? Hệ thống sẽ tự chấm các câu các em đã trả lời.')) return;
     setActionLoading(true);
     try {
       const res = await fetch(withBase(`/api/giao-vien/rooms?id=${room.id}`), { method: 'DELETE' });
       if (res.ok) {
         const data = await res.json();
         setRoom(data.room);
-        // Broadcast close via existing subscribed channel
+        // Broadcast close with auto-submit flag via existing subscribed channel
         channelRef.current?.send({
           type: 'broadcast',
           event: 'room_status',
-          payload: { status: 'closed' },
+          payload: {
+            status: 'closed',
+            autoSubmit: true,
+            closedAt: data.room?.closed_at ?? new Date().toISOString(),
+          },
         });
-        addEvent('Giáo viên đã kết thúc và đóng phòng thi', 'submit');
+        addEvent('Giáo viên đã đóng phòng & tự động thu bài các học sinh đang làm', 'submit');
+        postCloseTimersRef.current.forEach(t => clearTimeout(t));
+        postCloseTimersRef.current = [3000, 8000, 16000].map(delay =>
+          setTimeout(() => {
+            fetchParticipants();
+          }, delay)
+        );
       }
     } catch (_) {}
     setActionLoading(false);
@@ -251,8 +315,8 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
   }
 
   function exportCSV() {
-    const headers = ['STT', 'Họ và tên', 'Trạng thái', 'Số câu đã làm', 'Tổng số câu', 'Điểm số', 'Thời gian nộp'];
-    const rows = participants.map((p, idx) => {
+    const headers = ['STT', 'Họ và tên', 'Trạng thái', 'Số câu đã làm', 'Tổng số câu', 'Số lần chuyển tab', 'Điểm số', 'Thời gian nộp'];
+    const rows: (string | number)[][] = participants.map((p, idx) => {
       const s = p.score !== null && p.score !== undefined && !Number.isNaN(Number(p.score)) ? Number(p.score) : null;
       return [
         idx + 1,
@@ -260,10 +324,26 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
         p.submitted_at ? 'Đã nộp bài' : 'Đang làm bài',
         p.answered_count,
         p.total_questions,
+        p.tab_switches ?? 0,
         s !== null ? s.toFixed(2) : '',
         p.submitted_at ? formatTime(p.submitted_at) : '',
       ];
     });
+
+    if (absentMembers.length > 0) {
+      absentMembers.forEach((m, idx) => {
+        rows.push([
+          participants.length + idx + 1,
+          `"${m.fullname.replace(/"/g, '""')}"`,
+          'Chưa vào phòng (Vắng)',
+          0,
+          '',
+          0,
+          '',
+          '',
+        ]);
+      });
+    }
 
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -274,11 +354,51 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  function exportAbsentCSV() {
+    const headers = ['STT', 'Họ và tên', 'SBD', 'Lớp', 'Email', 'Trạng thái'];
+    const rows = absentMembers.map((m, idx) => [
+      idx + 1,
+      `"${m.fullname.replace(/"/g, '""')}"`,
+      `"${(m.sbd || '').replace(/"/g, '""')}"`,
+      `"${(m.class_name || room.class_name || '').replace(/"/g, '""')}"`,
+      `"${(m.email || '').replace(/"/g, '""')}"`,
+      'Chưa vào phòng',
+    ]);
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `DS_vang_phong_${room.code}_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   // ── Metrics & Calculations ────────────────────────────────────────────────
   const submittedList = useMemo(() => participants.filter(p => p.submitted_at !== null), [participants]);
   const doingList = useMemo(() => participants.filter(p => p.submitted_at === null), [participants]);
+  const flaggedList = useMemo(() => participants.filter(p => (p.tab_switches ?? 0) > 0), [participants]);
+
+  const absentMembers = useMemo(
+    () => classMembers.filter(m => !isMemberPresent(m, participants)),
+    [classMembers, participants]
+  );
+  const presentClassCount = Math.max(0, classMembers.length - absentMembers.length);
+
+  const filteredAbsentMembers = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    if (!q) return absentMembers;
+    return absentMembers.filter(m =>
+      m.fullname.toLowerCase().includes(q) ||
+      (m.sbd || '').toLowerCase().includes(q) ||
+      (m.email || '').toLowerCase().includes(q)
+    );
+  }, [absentMembers, search]);
 
   const scores = useMemo(
     () =>
@@ -325,6 +445,7 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
       .filter(p => {
         if (filter === 'doing') return p.submitted_at === null;
         if (filter === 'submitted') return p.submitted_at !== null;
+        if (filter === 'flagged') return (p.tab_switches ?? 0) > 0;
         return true;
       })
       .filter(p => {
@@ -333,6 +454,7 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
       })
       .sort((a, b) => {
         if (sortBy === 'name') return a.display_name.localeCompare(b.display_name, 'vi');
+        if (sortBy === 'tab_switches') return (b.tab_switches ?? 0) - (a.tab_switches ?? 0);
         if (sortBy === 'score') {
           return (b.score ?? -1) - (a.score ?? -1);
         }
@@ -490,7 +612,7 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                 </svg>
-                Đóng phòng thi
+                Đóng phòng & Thu bài
               </button>
             )}
 
@@ -525,10 +647,21 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase text-slate-400 dark:text-slate-500">Tổng thí sinh</p>
           <p className="text-3xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">{participants.length}</p>
-          <div className="flex items-center gap-1.5 mt-2 text-xs text-slate-500">
-            <span className="w-2 h-2 rounded-full bg-blue-500" />
-            Đã vào phòng thi
-          </div>
+          {classMembers.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setFilter('absent')}
+              className="flex items-center gap-1.5 mt-2 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-semibold"
+            >
+              <span className="w-2 h-2 rounded-full bg-indigo-500" />
+              Có mặt {presentClassCount}/{classMembers.length} · Vắng {absentMembers.length}
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5 mt-2 text-xs text-slate-500">
+              <span className="w-2 h-2 rounded-full bg-blue-500" />
+              Đã vào phòng thi
+            </div>
+          )}
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
@@ -649,15 +782,27 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
               recentEvents.map(evt => (
                 <div
                   key={evt.id}
-                  className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-start justify-between gap-2"
+                  className={`p-2.5 rounded-xl border flex items-start justify-between gap-2 ${
+                    evt.type === 'alert'
+                      ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-100 dark:border-slate-800'
+                  }`}
                 >
                   <div className="flex items-start gap-2">
                     <span
                       className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${
-                        evt.type === 'submit' ? 'bg-emerald-500' : evt.type === 'join' ? 'bg-blue-500' : 'bg-amber-500'
+                        evt.type === 'alert'
+                          ? 'bg-rose-500 animate-pulse'
+                          : evt.type === 'submit'
+                          ? 'bg-emerald-500'
+                          : evt.type === 'join'
+                          ? 'bg-blue-500'
+                          : 'bg-amber-500'
                       }`}
                     />
-                    <span className="text-slate-700 dark:text-slate-200 font-medium">{evt.text}</span>
+                    <span className={`font-medium ${evt.type === 'alert' ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-200'}`}>
+                      {evt.text}
+                    </span>
                   </div>
                   <span className="text-[10px] text-slate-400 font-mono shrink-0">{evt.time}</span>
                 </div>
@@ -702,6 +847,30 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
             >
               Đã nộp ({submittedList.length})
             </button>
+            {(flaggedList.length > 0 || filter === 'flagged') && (
+              <button
+                onClick={() => setFilter('flagged')}
+                className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+                  filter === 'flagged'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 border border-rose-200/70 dark:border-rose-800/50'
+                }`}
+              >
+                ⚠️ Chuyển tab ({flaggedList.length})
+              </button>
+            )}
+            {classMembers.length > 0 && (
+              <button
+                onClick={() => setFilter('absent')}
+                className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+                  filter === 'absent'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 border border-indigo-200/70 dark:border-indigo-800/50'
+                }`}
+              >
+                Chưa vào ({absentMembers.length})
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -724,22 +893,74 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
               )}
             </div>
 
-            {/* Sort Dropdown */}
-            <select
-              value={sortBy}
-              onChange={e => setSortBy(e.target.value as any)}
-              className="px-3 py-1.5 text-xs rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            >
-              <option value="progress">Xếp theo: Tiến độ</option>
-              <option value="score">Xếp theo: Điểm cao nhất</option>
-              <option value="name">Xếp theo: Tên (A-Z)</option>
-              <option value="time">Xếp theo: Giờ nộp bài</option>
-            </select>
+            {filter === 'absent' ? (
+              <button
+                type="button"
+                onClick={exportAbsentCSV}
+                disabled={absentMembers.length === 0}
+                className="px-3 py-1.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white transition"
+              >
+                Xuất CSV DS vắng
+              </button>
+            ) : (
+              <select
+                value={sortBy}
+                onChange={e => setSortBy(e.target.value as any)}
+                className="px-3 py-1.5 text-xs rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="progress">Xếp theo: Tiến độ</option>
+                <option value="score">Xếp theo: Điểm cao nhất</option>
+                <option value="tab_switches">Xếp theo: Chuyển tab nhiều nhất</option>
+                <option value="name">Xếp theo: Tên (A-Z)</option>
+                <option value="time">Xếp theo: Giờ nộp bài</option>
+              </select>
+            )}
           </div>
         </div>
 
         {/* Table Content */}
-        {filteredParticipants.length === 0 ? (
+        {filter === 'absent' ? (
+          filteredAbsentMembers.length === 0 ? (
+            <div className="py-16 text-center text-emerald-600 dark:text-emerald-400">
+              <p className="font-bold text-base">
+                {absentMembers.length === 0
+                  ? `✓ Tất cả ${classMembers.length} học sinh trong lớp đã vào phòng thi!`
+                  : 'Không tìm thấy học sinh vắng nào khớp từ khóa.'}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <th className="px-5 py-3.5">#</th>
+                    <th className="px-5 py-3.5">Học sinh</th>
+                    <th className="px-5 py-3.5">SBD / Lớp</th>
+                    <th className="px-5 py-3.5">Email</th>
+                    <th className="px-5 py-3.5 text-right">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredAbsentMembers.map((m, idx) => (
+                    <tr key={m.user_id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                      <td className="px-5 py-3.5 text-xs text-slate-400 font-mono">{idx + 1}</td>
+                      <td className="px-5 py-3.5 font-bold text-slate-900 dark:text-white">{m.fullname}</td>
+                      <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                        {[m.sbd && `SBD: ${m.sbd}`, m.class_name || room.class_name].filter(Boolean).join(' · ') || '—'}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-slate-500 dark:text-slate-400">{m.email || '—'}</td>
+                      <td className="px-5 py-3.5 text-right">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300">
+                          Chưa vào phòng
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : filteredParticipants.length === 0 ? (
           <div className="py-16 text-center text-slate-400 dark:text-slate-500">
             <svg className="w-12 h-12 mx-auto mb-3 opacity-30" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -760,6 +981,7 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
                   <th className="px-5 py-3.5">Học sinh</th>
                   <th className="px-5 py-3.5">Tiến độ làm bài</th>
                   <th className="px-5 py-3.5">Trạng thái</th>
+                  <th className="px-5 py-3.5 text-center">Chuyển tab</th>
                   <th className="px-5 py-3.5 text-right">Điểm số</th>
                   <th className="px-5 py-3.5 text-right">Giờ nộp</th>
                 </tr>
@@ -767,8 +989,16 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredParticipants.map((p, idx) => {
                   const pct = p.total_questions > 0 ? Math.round((p.answered_count / p.total_questions) * 100) : 0;
+                  const tabs = p.tab_switches ?? 0;
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                    <tr
+                      key={p.id}
+                      className={`transition-colors ${
+                        tabs >= 3
+                          ? 'bg-rose-50/40 dark:bg-rose-950/15 hover:bg-rose-50/70 dark:hover:bg-rose-950/25'
+                          : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/30'
+                      }`}
+                    >
                       <td className="px-5 py-3.5 text-xs text-slate-400 font-mono">{idx + 1}</td>
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
@@ -812,6 +1042,19 @@ export default function LiveDashboard({ roomId, initialRoom, initialParticipants
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
                             Đang làm bài
                           </span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-center">
+                        {tabs >= 3 ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 whitespace-nowrap">
+                            🚨 {tabs} lần
+                          </span>
+                        ) : tabs > 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 whitespace-nowrap">
+                            ⚠️ {tabs} lần
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400 dark:text-slate-600 font-mono">0</span>
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-right font-black text-base tabular-nums">

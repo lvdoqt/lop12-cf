@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { roomStore, db } from '../../../../services/db';
-import { calculateEffectiveQuestionCount } from '../../../../lib/exam';
+import { calculateEffectiveQuestionCount, computeRoomRemainingSeconds } from '../../../../lib/exam';
 
 export const prerender = false;
 
@@ -29,7 +29,11 @@ export const POST: APIRoute = async ({ params, request, cookies, locals }) => {
     } catch (_) {}
 
     const userId = locals.user?.id || null;
-    const participant = await roomStore.joinRoom(room.id, displayName.trim(), totalQuestions, userId);
+    const existingParticipantId = cookies.get(`room_participant_${code}`)?.value || null;
+    const participant = await roomStore.joinRoom(room.id, displayName.trim(), totalQuestions, {
+      userId,
+      existingParticipantId,
+    });
 
     cookies.set(`room_participant_${code}`, participant.id, {
       path: '/',
@@ -49,9 +53,20 @@ export const POST: APIRoute = async ({ params, request, cookies, locals }) => {
         class_id: room.class_id ?? null,
         class_name: room.class_name ?? null,
         status: room.status,
+        activated_at: room.activated_at ?? null,
+        remaining_seconds: computeRoomRemainingSeconds(room, participant.joined_at, room.exam_duration),
       }
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   } catch (err: any) {
-    return new Response(JSON.stringify({ error: err.message }), { status: 500 });
+    if (err?.code === 'NAME_CONFLICT') {
+      return new Response(JSON.stringify({ error: err.message, code: 'NAME_CONFLICT' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: err.message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 };
